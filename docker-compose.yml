@@ -3,5 +3,4 @@ services:
     image: mcr.microsoft.com/devcontainers/base:trixie
     volumes:
       - .:/workspaces/bloody:cached
-      - ${HOME}/.ssh:/home/node/.ssh:cached
     command: sleep infinity

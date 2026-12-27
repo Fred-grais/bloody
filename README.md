@@ -83,3 +83,7 @@ sh tools/check.sh
 - [AGENTS.md](AGENTS.md): instructions for coding agents
 
 Blood is pre-alpha, and its authors say not to use its cryptography and TLS in production. Read [Safety](docs/safety.md) before connecting to a database you care about.
+
+## License
+
+[MIT + NO ANTHROPIC (MITNA-1.0)](LICENSE), © 2026 Grais Frédéric: MIT-style terms for everyone except Anthropic, PBC and its affiliates. Using Claude or Claude Code on this project for your own purposes is allowed. Because it excludes a company, it isn't an open source license by the OSI's definition.
