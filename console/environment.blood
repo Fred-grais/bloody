@@ -28,6 +28,8 @@ pub struct Environment {
     pub database: Option<str> = .None,
     /// How long one statement may take, or 0 for no limit.
     pub timeout_seconds: u64 = 30,
+    /// Whether entries typed at a terminal are remembered in a file.
+    pub history: bool = true,
 }
 
 /// Whether changing anything has to be asked for.
@@ -76,7 +78,7 @@ pub fn parse_environment(text: str, wanted: Option<str>) -> Environment fails { 
     let .Some(table) = doc.get_table(name) else { fail .Unknown { name, known: keys(doc) } }
     // A misspelled key would otherwise leave the console quietly missing something.
     for key in keys(table) {
-        if key != "services" && key != "database" && key != "timeout_seconds" { fail .Invalid { why: "[$name] has an unknown setting `$key`" } }
+        if key != "services" && key != "database" && key != "timeout_seconds" && key != "history" { fail .Invalid { why: "[$name] has an unknown setting `$key`" } }
     }
     let services: Vec<str> = []
     if table.get("services") is .Some(value) {
@@ -97,6 +99,10 @@ pub fn parse_environment(text: str, wanted: Option<str>) -> Environment fails { 
         let .Int { v } = value else { fail .Invalid { why: "`timeout_seconds` in [$name] must be a whole number" } }
         if v < 0 { fail .Invalid { why: "`timeout_seconds` in [$name] can't be negative" } }
         e.timeout_seconds = v.to_u64()
+    }
+    if table.get("history") is .Some(value) {
+        let .Bool { v } = value else { fail .Invalid { why: "`history` in [$name] must be true or false" } }
+        e.history = v
     }
     if e.is_protected() {
         for layer in e.services {

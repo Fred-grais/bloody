@@ -11,7 +11,8 @@ Each step should be usable or should settle a question. Tick items as they land.
 - [x] **4. Session variables.** `let` lasts until the console closes, and a line that fails or crashes leaves variables as they were. Lines that use C code from the project itself can't use variables.
 - [x] **5. PostgreSQL and safety.** A guard process holds the connection. Outside development the database is read-only unless `--write` or `--sandbox` is given. Tested against PostgreSQL 17 without TLS. What is left is under "Not done" in `safety.md`.
 - [ ] **6. Scripts.** Run a file in the same environment: `bloody run FILE --env NAME`.
-- [ ] **7. Comfort.** Multi-line input, line editing, history, completion, and Ctrl-C stopping a line without closing the console. Look at the `tui` and `terminal` packages first.
+- [x] **7. Comfort.** Multi-line entries, line editing, history, and Ctrl-C stopping a line without closing the console.
+- [ ] **8. Completion**, and Ctrl-R to search the history.
 
 ## Open questions
 

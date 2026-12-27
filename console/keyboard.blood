@@ -1,0 +1,125 @@
+/// Reading entries from a terminal, with editing and history.
+namespace bloody.console
+
+/// libc's `struct termios`: at most 72 bytes on Linux and macOS.
+@repr(C)
+pub struct Termios { words: [u64; 9] }
+
+/// `std.sys.Tty` changes modes too, but drops what was typed while the last line ran.
+pub extern service Termio {
+    fn tcgetattr(fd: i32, mut mode: Termios) -> i32 = "tcgetattr";
+    fn tcsetattr(fd: i32, action: i32, mode: Termios) -> i32 = "tcsetattr";
+    fn cfmakeraw(mut mode: Termios) = "cfmakeraw";
+}
+
+pub struct Keyboard {
+    pub editor: Editor,
+    /// False if the terminal can't be controlled.
+    pub usable: bool,
+    priv stream: terminal.InputStream,
+    /// Read but not used yet, which can include the start of the next entry.
+    priv bytes: std.bytes.Bytes,
+    priv normal: Termios,
+    priv raw: Termios,
+}
+
+/// The keyboard of the terminal we run in.
+pub fn open_keyboard(past: Vec<str>) -> Keyboard needs { Termio } {
+    let normal = Termios { words: [0; 9] }
+    let usable = Termio.tcgetattr(0, mut normal) == 0
+    let raw = normal.clone()
+    Termio.cfmakeraw(mut raw)
+    Keyboard { editor: Editor.new(past), usable, stream: terminal.InputStream.with_options(.{}), bytes: std.bytes.Bytes.new(), normal, raw }
+}
+
+/// What the user did at the prompt.
+@derive(Eq, Show)
+pub enum Typed {
+    Entry(str),
+    /// Ctrl-C.
+    Nothing,
+    /// Ctrl-D, or the terminal is gone.
+    End,
+}
+
+/// Show `prompt` and let the user type an entry. The terminal is only in raw mode meanwhile, so that
+/// Ctrl-C and Ctrl-Z work as usual while a line runs.
+pub fn Keyboard.next_entry(mut k: Keyboard, prompt: str) -> Typed needs { Termio, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    set_mode(k.raw)
+    let normal = k.normal.clone()
+    defer set_mode(normal)
+    // Bracketed paste: a pasted newline is then text rather than Enter.
+    std.sys.Stdio.write_out("\u{1b}[?2004h")?
+    let typed = try k.read_entry(prompt)
+    std.sys.Stdio.write_out("\u{1b}[?2004l\r\n")?
+    typed?
+}
+
+priv fn set_mode(mode: Termios) needs { Termio } {
+    // Fails only when the terminal is gone, which reading reports.
+    let _ = Termio.tcsetattr(0, std.os.TCSADRAIN, mode)
+}
+
+priv fn Keyboard.read_entry(mut k: Keyboard, prompt: str) -> Typed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    k.editor.reset()
+    let row: u64 = 0
+    draw(k.editor, prompt, mut row)?
+    let stale = false
+    loop {
+        // Escape sequences never time out: a lone Escape does nothing here anyway.
+        let pressed: Pressed = match terminal.decode(mut k.stream, k.bytes.view_of(), 1) {
+            .Key { code, mods, kind, .. } => if kind == terminal.KEY_RELEASE { continue } else { k.editor.press(code, mods) }
+            .Paste { span } => {
+                let from = span.off.to_u64()
+                k.editor.paste(std.text.from_utf8_lossy(k.bytes.view_of()[from..from + span.len.to_u64()]))
+                .Edited
+            }
+            .None => {
+                // Draw once for everything that arrived together.
+                if stale { draw(k.editor, prompt, mut row)? }
+                stale = false
+                terminal.decoder_compact(mut k.stream.cursor, mut k.bytes)
+                if std.sys.Stdio.read_in(mut k.bytes)? == 0 { return .End }
+                continue
+            }
+            _ => continue
+        }
+        stale = true
+        if pressed == .ClearScreen {
+            std.sys.Stdio.write_out("\u{1b}[H\u{1b}[2J")?
+            row = 0
+        }
+        if pressed == .Edited || pressed == .ClearScreen { continue }
+        k.editor.at = k.editor.text.len()
+        draw(k.editor, prompt, mut row)?
+        match pressed {
+            .Submit => return .Entry(k.editor.text.clone())
+            .Leave => return .End
+            _ => {
+                std.sys.Stdio.write_out("^C")?
+                return .Nothing
+            }
+        }
+    }
+}
+
+/// Draw the entry over the last drawing, whose cursor is `row` rows below its start.
+priv fn draw(e: Editor, prompt: str, mut row: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let p = picture(prompt, e.text, e.at, terminal_width())
+    let out = "${up(row)}\r\u{1b}[J${p.text}${up(p.last_row - p.cursor_row)}\r"
+    if p.cursor_column > 0 { out.push("\u{1b}[${p.cursor_column}C") }
+    std.sys.Stdio.write_out(out)?
+    row = p.cursor_row
+}
+
+priv fn up(rows: u64) -> str { if rows == 0 { "" } else { "\u{1b}[${rows}A" } }
+
+priv fn terminal_width() -> u64 needs { std.sys.Fs, std.sys.Tty } {
+    let columns = try {
+        let tty = std.sys.Fs.open("/dev/tty", .Read)?
+        defer std.sys.Fs.close_quiet(move tty)
+        std.sys.Tty.winsize(tty)?.cols.to_u64()
+    } catch { std.sys.IoError { .. } => 0 }
+    // Some terminals, such as a serial line, don't know their size.
+    if columns == 0 { 80 } else { columns }
+}

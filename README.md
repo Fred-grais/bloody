@@ -39,7 +39,9 @@ Lines never see the address. Outside `development` the database is read-only, un
 
 `bloody console --env production` picks the second list. Each service is written as it would be inside `provide { ... }`.
 
-**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It takes one line at a time, and Blood's own cryptography is unaudited, so think twice before using it on production ([safety](docs/safety.md)); see the [roadmap](docs/roadmap.md).
+At the prompt, an entry continues on the next line while a bracket is open, the arrow keys edit and bring back earlier entries, and Ctrl-C stops a line that takes too long. Entries are remembered between sessions, except those that start with a space; `history = false` in an environment turns that off.
+
+**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. Blood's own cryptography is unaudited, so think twice before using it on production ([safety](docs/safety.md)); see the [roadmap](docs/roadmap.md).
 
 ## Set up
 

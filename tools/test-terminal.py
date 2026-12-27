@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Use a real console the way a person does, through a pseudo-terminal.
+
+BLOODY names the console's binary. Run by test-terminal.sh.
+"""
+import fcntl, os, re, select, signal, stat, struct, sys, time
+
+# Spelled out because Debian's python3-minimal has no `termios` or `pty`.
+TIOCSWINSZ = 0x80087467 if sys.platform == "darwin" else 0x5414
+
+class Console:
+    def __init__(self, project, *args, columns=100, **env):
+        self.pid, self.fd = os.forkpty()
+        if self.pid == 0:
+            # A shell's background jobs ignore Ctrl-C, and so would everything we start.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            os.environ.update({"TERM": "xterm", **env})
+            os.execv(os.environ["BLOODY"], ["bloody", "console", project, *args])
+        fcntl.ioctl(self.fd, TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+        self.seen = ""
+
+    def expect(self, wanted, seconds=40):
+        """Wait for text that follows what earlier calls consumed, colours and cursor moves aside."""
+        end = time.time() + seconds
+        while True:
+            plain = re.sub(r"\x1b\[[?0-9;]*[A-Za-z]", "", self.seen)
+            at = plain.find(wanted)
+            if at >= 0:
+                self.seen = plain[at + len(wanted):]
+                return plain[:at]
+            left = end - time.time()
+            if left <= 0 or not select.select([self.fd], [], [], left)[0]:
+                sys.exit(f"test-terminal: expected {wanted!r}, got {plain!r}")
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:
+                sys.exit(f"test-terminal: expected {wanted!r}, but the console ended after {plain!r}")
+            self.seen += data.decode(errors="replace")
+
+    def type(self, keys):
+        os.write(self.fd, keys.encode())
+
+    def run(self, keys, wanted, seconds=40):
+        """Type an entry and wait for its result, then for the prompt."""
+        self.type(keys + "\r")
+        self.expect("\r\n")
+        before = self.expect(wanted, seconds)
+        self.expect("> ")
+        return before
+
+    def end(self, keys="\x04"):
+        self.type(keys)
+        end = time.time() + 10
+        while time.time() < end:
+            try:
+                if select.select([self.fd], [], [], 0.1)[0]: os.read(self.fd, 65536)
+            except OSError:
+                pass
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+            if done:
+                assert os.waitstatus_to_exitcode(status) == 0, f"exit status {status}"
+                return
+        sys.exit("test-terminal: the console didn't end")
+
+LEFT, UP, DOWN, CTRL_C = "\x1b[D", "\x1b[A", "\x1b[B", "\x03"
+
+def editing(shop, state):
+    c = Console(shop)
+    c.expect("> ")
+    c.run("1 + 3" + LEFT * 4 + "0", "=> 13")
+    # Two keys that arrive with the entry before them are kept for the next one.
+    c.type("2 + 2\r3 + ")
+    c.expect("=> 4")
+    c.expect("3 + ")
+    c.run("3", "=> 6")
+    c.run(UP, "=> 6")
+    c.type("total(\r")
+    c.expect("... ")
+    c.type("pen(), 2\r")
+    c.run(")", "=> ")
+    # A paste with a newline and a tab is one entry.
+    c.type("\x1b[200~[7,\n\t8]\n\x1b[201~")
+    c.expect("... ")
+    c.run("", "=> [7, 8]")
+    c.type("1 + (" + CTRL_C)
+    c.expect("^C")
+    c.expect("> ")
+    c.run("40 + 2", "=> 42")
+    c.run(" 5 + 50", "=> 55")
+    c.end()
+
+    [folder] = [os.path.join(state, "bloody/history")]
+    [name] = os.listdir(folder)
+    path = os.path.join(folder, name)
+    saved = open(path).read()
+    assert "total(\\npen(), 2\\n)\n" in saved and "40 + 2\n" in saved, saved
+    assert "1 + (" not in saved and "5 + 50" not in saved, saved
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600 and stat.S_IMODE(os.stat(folder).st_mode) == 0o700
+
+    c = Console(shop, columns=20)
+    c.expect("> ")
+    c.run(UP, "=> 42")
+    c.run('"' + "x" * 30 + '"' + LEFT * 32 + "\x05\x7f\x7f" + 'y"', "=> " + "x" * 29 + "y")
+    c.end("exit\r")
+
+def stopping(shop, _):
+    c = Console(shop)
+    c.expect("> ")
+    c.run("let kept = 5", "=> 5")
+    for entry in ["loop { if pen().cents == 0 { break } }", "loop { if kept == 0 { break } }"]:
+        c.type(entry + "\r")
+        c.expect("\r\n")
+        time.sleep(4)
+        c.type(CTRL_C)
+        c.expect("stopped.", 5)
+        c.expect("> ")
+        c.run("kept + 1", "=> 6")
+    # While the compiler runs, nothing has started that could be stopped.
+    c.type("kept + 100\r")
+    c.expect("\r\n")
+    time.sleep(0.1)
+    c.type(CTRL_C)
+    said = c.expect("> ", 10)
+    assert "=>" not in said and "error" not in said, said
+    c.run("kept + 2", "=> 7")
+    c.end()
+
+def database(notes, _):
+    """DATABASE_URL names a PostgreSQL server. A stopped query must not hold up the next line."""
+    c = Console(notes, "--env", "slow")
+    c.expect("> ")
+    c.run("count()", "=> ")
+    c.type('sql"SELECT 1::bigint FROM pg_sleep(60)".scalar<i64>()\r')
+    c.expect("\r\n")
+    time.sleep(4)
+    c.type(CTRL_C)
+    c.expect("stopped.", 5)
+    c.expect("> ")
+    c.run("count()", "=> ", 10)
+    c.end()
+
+{"editing": editing, "stopping": stopping, "database": database}[sys.argv[1]](sys.argv[2], os.environ.get("XDG_STATE_HOME"))
+print(f"ok: terminal session, {sys.argv[1]}")

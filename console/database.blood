@@ -57,6 +57,8 @@ priv fn start_guard(settings: bloody.guard.Settings, work_dir: str) -> std.sys.I
     cmd.cwd = work_dir.clone()
     let options = std.sys.SpawnOptions.piped()
     options.stderr = .Inherit
+    // Ctrl-C in the terminal must not reach it.
+    options.own_group = true
     let guard = std.sys.spawn_io(cmd, options)?
     let said = std.bytes.Bytes.new()
     while (said.to_str() ?? "") != "${bloody.guard.READY}\n" {

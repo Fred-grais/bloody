@@ -42,3 +42,9 @@ test "the manifest copy allows the network only where there are limits" {
     assert allow_net(inner) == inner
     assert allow_net("Package { deps: [Dep { caps: [.Fs] }], caps: [.Fs] }") == "Package { deps: [Dep { caps: [.Fs] }], caps: [.Net, .Fs] }"
 }
+
+test "history can be turned off, and only with a boolean" {
+    assert parse_environment("[development]", .None)?.history
+    assert !parse_environment("[development]\nhistory = false", .None)?.history
+    assert (try parse_environment("[development]\nhistory = \"no\"", .None)) is .Err(_)
+}

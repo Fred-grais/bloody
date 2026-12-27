@@ -1,0 +1,76 @@
+/// Earlier entries, kept in a file per project that only its owner can read.
+namespace bloody.console
+
+/// How many entries to bring back.
+const HISTORY_KEPT: u64 = 1000
+
+/// Whether an entry may be written to disk. As in most shells, a leading space keeps it out. An
+/// address with a password in it stays out too, but other secrets can't be recognised.
+pub fn may_be_kept(entry: str) -> bool {
+    if entry.starts_with(" ") { return false }
+    let .Some(rest) = after(entry, "://") else { return true }
+    !rest.contains("@")
+}
+
+/// One entry as one line of the file.
+pub fn to_history_line(entry: str) -> str { entry.replace("\\", "\\\\").replace("\n", "\\n") }
+
+pub fn from_history_line(line: str) -> str {
+    let out = ""
+    let escaped = false
+    for c in line.chars() {
+        if escaped {
+            if c == 'n' { out.push("\n") } else { out.push_char(c) }
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// The last entries in the file at `path`. A file that is missing or damaged is not worth stopping
+/// for. One that has grown long is shortened.
+pub fn load_history(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] }
+    let lines = text.lines()
+    let from = if lines.len() > HISTORY_KEPT { lines.len() - HISTORY_KEPT } else { 0 }
+    let out: Vec<str> = []
+    let recent = ""
+    for i in from..lines.len() {
+        out.push(from_history_line(lines[i]))
+        recent.push("${lines[i]}\n")
+    }
+    if lines.len() > 2 * HISTORY_KEPT {
+        let shorter = "$path.new"
+        try { append_private(shorter, recent)?; std.sys.Fs.rename(shorter, path)? } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("warning: can't shorten $path")
+        }
+    }
+    out
+}
+
+/// Add an entry to the file, creating it and its folder if needed.
+pub fn save_history(path: str, entry: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) ?? "."
+    make_private_dir(dir)?
+    append_private(path, "${to_history_line(entry)}\n")?
+}
+
+/// Make sure the folder `dir` exists. If we create it, only this user can enter it.
+pub fn make_private_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { return }
+    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? ".")?
+    let made = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    // Another console may have been faster.
+    if !std.sys.Fs.exists(dir)? { made? }
+}
+
+/// A single write, so that two consoles can't mix their lines.
+priv fn append_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}

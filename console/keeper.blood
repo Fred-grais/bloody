@@ -88,7 +88,9 @@ static void keep(int fd) {
             void *image = dlopen(path, RTLD_NOW | RTLD_LOCAL);
             uint64_t (*line)(void) = image ? (uint64_t (*)(void))dlsym(image, "bloody_line") : 0;
             if (!line) { fprintf(stderr, "error: can't load the compiled line: %s\n", dlerror()); _exit(1); }
+            signal(SIGINT, SIG_DFL);
             uint64_t kept = line();
+            signal(SIGINT, SIG_IGN);
             if (kept == 1) _exit(1);
             /* Take over before replying, so the parent never sees the next request. */
             if (write(won[1], "k", 1) != 1) _exit(1);
@@ -119,6 +121,9 @@ int32_t bloody_keep(const char *path) {
     unlink(path);
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     if (listener < 0 || bind(listener, (struct sockaddr *)&at, sizeof at) || listen(listener, 1)) { perror("error: can't keep variables"); return 1; }
+    signal(SIGPIPE, SIG_IGN);
+    /* Ctrl-C is for the line, not for the variables. */
+    signal(SIGINT, SIG_IGN);
     pid_t reaper = fork();
     if (reaper < 0) return 1;
     if (reaper > 0) return 0;
@@ -132,7 +137,6 @@ int32_t bloody_keep(const char *path) {
         while (wait(0) > 0) {}
         _exit(0);
     }
-    signal(SIGPIPE, SIG_IGN);
     struct pollfd ready = { listener, POLLIN, 0 };
     if (poll(&ready, 1, 10000) != 1) _exit(1);
     int fd = accept(listener, 0, 0);

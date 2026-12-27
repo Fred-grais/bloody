@@ -1,0 +1,102 @@
+/// Deciding whether what was typed so far is a whole entry or needs another line.
+namespace bloody.console
+
+/// What a scan of the code is inside of.
+@derive(Copy, Eq)
+priv enum Inside {
+    Bracket { close: u8 },
+    /// A `"` string, which ends with its line.
+    Quotes,
+    TripleQuotes,
+    /// `${` in a string.
+    Hole,
+}
+
+/// Whether to run `code` rather than wait for more. Code that more lines can't repair counts as
+/// complete, so that the compiler gets to explain what is wrong with it.
+pub fn is_complete(code: str) -> bool {
+    let inside: Vec<Inside> = []
+    // The last character that isn't a space or in a comment.
+    let last: u8 = ' '
+    let i: u64 = 0
+    while i < code.len() {
+        let b = code.byte(i)
+        let top: Option<Inside> = if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }
+        let in_text = top == .Some(.Quotes) || top == .Some(.TripleQuotes)
+        if in_text {
+            last = b
+            if b == '\\' { i += 2; continue }
+            if word_of(code, i, "$$$$") { i += 2; continue }
+            if b == '$' && i + 1 < code.len() && code.byte(i + 1) == '{' { inside.push(.Hole); i += 2; continue }
+            if top == .Some(.TripleQuotes) {
+                if word_of(code, i, "\"\"\"") { inside.truncate(inside.len() - 1); i += 3; continue }
+            } else {
+                if b == '"' { inside.truncate(inside.len() - 1) }
+                if b == '\n' { return true }
+            }
+            i += 1
+            continue
+        }
+        if word_of(code, i, "//") {
+            while i < code.len() && code.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if b == 'r' && (i == 0 || !is_word(code.byte(i - 1))) && raw_string_marks(code, i) is .Some(marks) {
+            let end = "\"${std.text.repeat("#", marks)}"
+            let body = i + 2 + marks
+            let .Some(past) = position_after(code, body, end) else { return false }
+            i = past
+            last = '"'
+            continue
+        }
+        if b == '\'' {
+            i = after_character(code, i)
+            last = b
+            continue
+        }
+        if word_of(code, i, "\"\"\"") { inside.push(.TripleQuotes); i += 3; continue }
+        if b == '"' { inside.push(.Quotes) }
+        if b == '(' { inside.push(.Bracket { close: ')' }) }
+        if b == '[' { inside.push(.Bracket { close: ']' }) }
+        if b == '{' { inside.push(.Bracket { close: '}' }) }
+        if b == ')' || b == ']' || b == '}' {
+            let matches = match try inside.pop() {
+                .Ok(.Bracket { close }) => close == b
+                .Ok(.Hole) => b == '}'
+                _ => false
+            }
+            if !matches { return true }
+        }
+        if b != ' ' && b != '\n' && b != '\t' { last = b }
+        i += 1
+    }
+    if !inside.is_empty() { return inside[inside.len() - 1] == .Quotes }
+    // `let x =`, `a +`, `first,`
+    !(last == '=' || last == '+' || last == '*' || last == ',' || last == '&' || last == '|')
+}
+
+priv fn word_of(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() { return false }
+    for i in 0..word.len() {
+        if text.byte(at + i) != word.byte(i) { return false }
+    }
+    true
+}
+
+/// The number of `#` in the raw string that opens at `at`, if one does.
+priv fn raw_string_marks(code: str, at: u64) -> Option<u64> {
+    let i = at + 1
+    while i < code.len() && code.byte(i) == '#' { i += 1 }
+    if i < code.len() && code.byte(i) == '"' { .Some(i - at - 1) } else { .None }
+}
+
+/// Where the character literal that opens at `at` ends.
+priv fn after_character(code: str, at: u64) -> u64 {
+    let i = at + 1
+    if i < code.len() && code.byte(i) == '\\' { i += 1 }
+    // The character itself can take several bytes, and `'\u{1F600}'` more.
+    for end in i + 1..i + 12 {
+        if end < code.len() && code.byte(end) == '\'' { return end + 1 }
+    }
+    at + 1
+}

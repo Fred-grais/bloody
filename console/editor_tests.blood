@@ -1,0 +1,123 @@
+namespace bloody.console
+
+/// Type characters; `<` is Left, `^` Up, `_` Down and `~` Backspace.
+priv fn typed(mut e: Editor, keys: str) {
+    for c in keys.chars() {
+        let code: u32 = c
+        if c == '<' { code = terminal.KEY_LEFT }
+        if c == '^' { code = terminal.KEY_UP }
+        if c == '_' { code = terminal.KEY_DOWN }
+        if c == '~' { code = terminal.KEY_BACKSPACE }
+        let _ = e.press(code, 0)
+    }
+}
+
+test "keys edit at the cursor" {
+    let e = Editor.new([])
+    typed(mut e, "totl()<<<a")
+    assert e.text == "total()" && e.at == 4
+    let _ = e.press('e', terminal.MOD_CTRL)
+    typed(mut e, "~~")
+    assert e.text == "total"
+    let _ = e.press('a', terminal.MOD_CTRL)
+    let _ = e.press('k', terminal.MOD_CTRL)
+    assert e.text == "" && e.at == 0
+}
+
+test "accented letters and emoji are deleted whole" {
+    let e = Editor.new([])
+    e.insert("é👩‍👩‍👧")
+    typed(mut e, "~")
+    assert e.text == "é"
+    typed(mut e, "~")
+    assert e.text == ""
+}
+
+test "words" {
+    let e = Editor.new([])
+    e.insert("one two(three)")
+    let _ = e.press('w', terminal.MOD_CTRL)
+    assert e.text == "one two("
+    let _ = e.press('b', terminal.MOD_ALT)
+    assert e.at == 4
+    let _ = e.press('f', terminal.MOD_ALT)
+    assert e.at == 7
+}
+
+test "enter runs an entry only when it is whole" {
+    let e = Editor.new([])
+    typed(mut e, "f(1,")
+    assert e.press(terminal.KEY_ENTER, 0) == .Edited
+    typed(mut e, "2)")
+    assert e.text == "f(1,\n2)"
+    assert e.press(terminal.KEY_ENTER, 0) == .Submit
+}
+
+test "history keeps what was being typed" {
+    let e = Editor.new(["first", "second"])
+    typed(mut e, "new^")
+    assert e.text == "second"
+    typed(mut e, "^^")
+    assert e.text == "first"
+    typed(mut e, "__")
+    assert e.text == "new"
+}
+
+test "up and down move inside an entry before leaving it" {
+    let e = Editor.new(["old"])
+    e.insert("ab\ncdef")
+    typed(mut e, "^")
+    assert e.at == 2
+    typed(mut e, "_")
+    assert e.at == 5
+    typed(mut e, "^^")
+    assert e.text == "old"
+}
+
+test "ctrl-c and ctrl-d" {
+    let e = Editor.new([])
+    assert e.press('d', terminal.MOD_CTRL) == .Leave
+    e.insert("x")
+    assert e.press('d', terminal.MOD_CTRL) == .Edited
+    assert e.press('c', terminal.MOD_CTRL) == .Abandon
+}
+
+test "a paste can't control the terminal" {
+    let e = Editor.new([])
+    e.paste("a\r\n\tb\u{1b}[2J\n")
+    assert e.text == "a\n    b[2J"
+}
+
+test "an entry is laid out with its cursor" {
+    assert picture("> ", "ab", 1, 80) == Picture { text: "> ab", last_row: 0, cursor_row: 0, cursor_column: 3 }
+    assert picture("> ", "a\nb", 3, 80) == Picture { text: "> a\r\n... b", last_row: 1, cursor_row: 1, cursor_column: 5 }
+    // Exactly full: the cursor needs a row of its own.
+    assert picture("> ", "ab", 2, 4) == Picture { text: "> ab\r\n", last_row: 1, cursor_row: 1, cursor_column: 0 }
+    // A wide character doesn't fit in the last cell.
+    assert picture("> ", "a漢", 1, 4) == Picture { text: "> a\r\n漢", last_row: 1, cursor_row: 1, cursor_column: 0 }
+}
+
+test "what needs another line" {
+    for code in ["f(", "[1,", "if x {", "let x =", "1 +", "\"\"\"text", "\"$${f(", "r#\"raw\"", "f(')'", "f( // )"] {
+        assert !is_complete(code)
+    }
+}
+
+test "what doesn't" {
+    for code in ["", "f()", "x)", "\"open", "\"(\"", "'('", "'\\''", "\"\"\"a \"b\" (\"\"\"", "\"$${g(\"x\")}\"", "r#\"a\"(\"#", "f(]", "1 // (", "xr", "\"a\\\"(\"", "\"$$$${\""] {
+        assert is_complete(code)
+    }
+}
+
+test "history lines hold any entry" {
+    for entry in ["a", "a\nb", "\"\\n\"", "\\"] {
+        assert !to_history_line(entry).contains("\n")
+        assert from_history_line(to_history_line(entry)) == entry
+    }
+}
+
+test "secrets stay out of history" {
+    assert may_be_kept("fetch(\"https://example.com\")")
+    assert !may_be_kept(" let token = \"x\"")
+    assert !may_be_kept("connect(\"postgres://me:hunter2@db/x\")")
+}

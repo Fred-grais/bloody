@@ -20,11 +20,13 @@ Until that changes, treat production use as a risk the operator accepts knowingl
 6. **Never replayed.** A line runs once, and nothing re-runs earlier lines.
 7. **Credentials stay in the guard.** `console.toml` holds only the name of an environment variable, and an address there is refused without being repeated. Lines run without that variable. Error messages leave out why a connection failed, because the reason could quote the address.
 
+8. **Stopping.** Ctrl-C ends the line's process, and the guard cancels its query on the server. A write may already have been committed by then, and the console says so. A SQLite query can't be cancelled: it runs to its end, and the next line waits.
+9. **History** is a file per project under `~/.local/state/bloody/history`, readable only by its owner. It holds what was typed, never results. Entries that start with a space or contain an address with a password aren't saved, but **other secrets aren't recognised**. `history = false` turns it off for an environment.
+
 A project shouldn't rely on this alone. **Use a database role that can't write**: a function that runs with its owner's rights, or a server-side effect such as `pg_terminate_backend`, isn't stopped by a read-only transaction.
 
 ## Not done
 
-- History doesn't exist yet. When it does, create the file readable only by its owner, and make it possible to turn off.
 - There is no record of what was run.
 - A sandbox can sit idle holding locks for as long as the console is open.
 - TLS connections are untested.

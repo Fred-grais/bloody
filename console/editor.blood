@@ -1,0 +1,242 @@
+/// Editing an entry: what each key does to the text, and how the text looks on the screen.
+/// `keyboard.blood` connects this to a terminal.
+namespace bloody.console
+
+/// Stands before every line of an entry but the first.
+const CONTINUATION: str = "... "
+
+pub struct Editor {
+    pub text: str = "",
+    /// The cursor, in bytes, always between characters.
+    pub at: u64 = 0,
+    /// Earlier entries, oldest first.
+    pub past: Vec<str> = [],
+    /// Which of `past` is shown; its length means none, but the new entry.
+    pub shown: u64 = 0,
+    /// The new entry, while an earlier one is shown.
+    pub unsent: str = "",
+}
+
+/// What a key asks of the terminal.
+@derive(Copy, Eq, Show)
+pub enum Pressed {
+    Edited,
+    /// Run the entry.
+    Submit,
+    /// Ctrl-C: forget the entry.
+    Abandon,
+    /// Ctrl-D with nothing typed.
+    Leave,
+    /// Ctrl-L
+    ClearScreen,
+}
+
+pub fn Editor.new(past: Vec<str>) -> Editor { Editor { shown: past.len(), past: past.clone() } }
+
+/// Start a new entry, remembering `done` if it isn't what came just before.
+pub fn Editor.remember(mut e: Editor, done: str) {
+    if !(e.past.len() > 0 && e.past[e.past.len() - 1] == done) { e.past.push(done.clone()) }
+}
+
+pub fn Editor.reset(mut e: Editor) {
+    e.text = ""
+    e.unsent = ""
+    e.at = 0
+    e.shown = e.past.len()
+}
+
+pub fn Editor.insert(mut e: Editor, text: str) {
+    e.text = "${e.text[0..e.at]}$text${e.text[e.at..e.text.len()]}"
+    e.at += text.len()
+}
+
+/// Insert pasted text without the characters a terminal would act on.
+pub fn Editor.paste(mut e: Editor, raw: str) {
+    let clean = ""
+    for c in raw.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").chars() {
+        let code = c
+        if code == 10 || (code >= 32 && code != 127 && !(code >= 128 && code < 160)) { clean.push_char(c) }
+    }
+    // Otherwise the cursor would end up on an empty line.
+    while clean.ends_with("\n") { clean = clean[0..clean.len() - 1].clone() }
+    e.insert(clean)
+}
+
+pub fn Editor.press(mut e: Editor, code: u32, mods: u8) -> Pressed {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    let alt = (mods & terminal.MOD_ALT) != 0
+    if code == terminal.KEY_ENTER || (ctrl && code == 'j') {
+        if !alt && is_complete(e.text) { return .Submit }
+        e.insert("\n")
+    } else if code == terminal.KEY_BACKSPACE || (ctrl && code == 'h') {
+        let from = if alt || ctrl && code != 'h' { word_start(e.text, e.at) } else { previous(e.text, e.at) }
+        e.cut(from, e.at)
+    } else if code == terminal.KEY_DELETE {
+        e.cut(e.at, next(e.text, e.at))
+    } else if code == terminal.KEY_LEFT || (ctrl && code == 'b') {
+        e.at = if (ctrl || alt) && code != 'b' { word_start(e.text, e.at) } else { previous(e.text, e.at) }
+    } else if code == terminal.KEY_RIGHT || (ctrl && code == 'f') {
+        e.at = if (ctrl || alt) && code != 'f' { word_end(e.text, e.at) } else { next(e.text, e.at) }
+    } else if code == terminal.KEY_HOME || (ctrl && code == 'a') {
+        e.at = line_start(e.text, e.at)
+    } else if code == terminal.KEY_END || (ctrl && code == 'e') {
+        e.at = line_end(e.text, e.at)
+    } else if code == terminal.KEY_UP || (ctrl && code == 'p') {
+        e.go_up()
+    } else if code == terminal.KEY_DOWN || (ctrl && code == 'n') {
+        e.go_down()
+    } else if code == terminal.KEY_TAB {
+        e.insert("    ")
+    } else if ctrl {
+        match code {
+            'c' => return .Abandon
+            'd' => {
+                if e.text.is_empty() { return .Leave }
+                e.cut(e.at, next(e.text, e.at))
+            }
+            'k' => e.cut(e.at, line_end(e.text, e.at))
+            'l' => return .ClearScreen
+            'u' => e.cut(line_start(e.text, e.at), e.at)
+            'w' => e.cut(word_start(e.text, e.at), e.at)
+            _ => {}
+        }
+    } else if alt {
+        match code {
+            'b' => e.at = word_start(e.text, e.at)
+            'f' => e.at = word_end(e.text, e.at)
+            'd' => e.cut(e.at, word_end(e.text, e.at))
+            _ => {}
+        }
+    } else if code >= 32 && code != 127 && !(code >= 0xE000 && code < 0xF900) {
+        // Keys without a character use the private range.
+        e.insert(std.text.from_scalar(code))
+    }
+    .Edited
+}
+
+priv fn Editor.cut(mut e: Editor, from: u64, to: u64) {
+    e.text = "${e.text[0..from]}${e.text[to..e.text.len()]}"
+    e.at = from
+}
+
+/// The line above, or the entry before when there is none.
+priv fn Editor.go_up(mut e: Editor) {
+    let start = line_start(e.text, e.at)
+    if start > 0 {
+        let above = line_start(e.text, start - 1)
+        e.at = std.text.floor_char_boundary(e.text, std.num.min(above + (e.at - start), start - 1))
+        return
+    }
+    if e.shown == 0 { return }
+    if e.shown == e.past.len() { e.unsent = e.text.clone() }
+    e.shown -= 1
+    e.text = e.past[e.shown].clone()
+    e.at = e.text.len()
+}
+
+priv fn Editor.go_down(mut e: Editor) {
+    let end = line_end(e.text, e.at)
+    if end < e.text.len() {
+        let column = e.at - line_start(e.text, e.at)
+        e.at = std.text.floor_char_boundary(e.text, std.num.min(end + 1 + column, line_end(e.text, end + 1)))
+        return
+    }
+    if e.shown == e.past.len() { return }
+    e.shown += 1
+    e.text = if e.shown == e.past.len() { e.unsent.clone() } else { e.past[e.shown].clone() }
+    e.at = e.text.len()
+}
+
+priv fn previous(s: str, at: u64) -> u64 { if at == 0 { 0 } else { std.text.prev_grapheme(s, at) } }
+
+priv fn next(s: str, at: u64) -> u64 { if at >= s.len() { s.len() } else { std.text.next_grapheme(s, at) } }
+
+priv fn line_start(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && s.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+priv fn line_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// Bytes of characters outside ASCII count as letters, so a word never ends inside one.
+priv fn in_word(b: u8) -> bool { is_word(b) || b >= 128 }
+
+priv fn word_start(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && !in_word(s.byte(i - 1)) { i -= 1 }
+    while i > 0 && in_word(s.byte(i - 1)) { i -= 1 }
+    i
+}
+
+priv fn word_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && !in_word(s.byte(i)) { i += 1 }
+    while i < s.len() && in_word(s.byte(i)) { i += 1 }
+    i
+}
+
+/// An entry laid out for the screen.
+@derive(Eq, Show)
+pub struct Picture {
+    pub text: str,
+    /// Rows below the first.
+    pub last_row: u64,
+    pub cursor_row: u64,
+    pub cursor_column: u64,
+}
+
+/// Lay out `text` behind `prompt` on a terminal `width` cells wide. Lines are broken here instead of
+/// by the terminal, so that we know where the cursor is.
+pub fn picture(prompt: str, text: str, at: u64, width: u64) -> Picture {
+    let out = prompt.clone()
+    let row: u64 = 0
+    let column = cells(prompt)
+    let cursor = (row, column)
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            if i == at { cursor = (row, column) }
+            out.push("\r\n$CONTINUATION")
+            row += 1
+            column = CONTINUATION.len()
+            i += 1
+            continue
+        }
+        let end = std.text.next_grapheme(text, i)
+        let w = std.text.grapheme_width(text[i..end])
+        if column + w > width && column > 0 {
+            out.push("\r\n")
+            row += 1
+            column = 0
+        }
+        if i == at { cursor = (row, column) }
+        out.push(text[i..end])
+        column += w
+        i = end
+    }
+    if at >= text.len() {
+        if column >= width {
+            out.push("\r\n")
+            row += 1
+            column = 0
+        }
+        cursor = (row, column)
+    }
+    Picture { text: out, last_row: row, cursor_row: cursor.0, cursor_column: cursor.1 }
+}
+
+priv fn cells(s: str) -> u64 {
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let end = std.text.next_grapheme(s, i)
+        total += std.text.grapheme_width(s[i..end])
+        i = end
+    }
+    total
+}

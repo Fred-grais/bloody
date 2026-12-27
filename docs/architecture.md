@@ -33,6 +33,10 @@ Two consequences:
 | `console/mirror.blood` | Keeps a private copy of the project in `~/.cache/bloody` |
 | `console/draft.blood` | Turns a line into a program and revises it when the compiler refuses. Pure functions |
 | `console/repl.blood` | The loop: sync, compile, revise, run |
+| `console/keyboard.blood` | Reads an entry from a terminal. Raw mode lasts only while typing |
+| `console/editor.blood` | What each key does, and how the entry is drawn. No I/O |
+| `console/complete.blood` | Whether an entry needs another line |
+| `console/history.blood` | Earlier entries, on disk |
 
 For each line:
 
@@ -84,6 +88,12 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 - The generated code takes each variable out of its `std.hot` box, runs the line, and puts it back only if the line succeeded.
 - A variable must be `std.Storable`. A value borrowed from another variable is cloned.
 - The keeper starts with the first variable and exits when the console's end of the socket closes, even if the console is killed. The socket's folder in `/tmp` is private and is removed as soon as they have connected.
+
+## Ctrl-C
+
+While a line runs, the terminal sends the interrupt to every process in the console's group. The console watches for it instead of dying, the compiler or the line dies, the keeper ignores it, and the guard is in a group of its own. If a line was stopped, the console writes `stop` to the guard, which opens a second connection to cancel the query (`sql.pg` can't, and `sql.Db` can't be shared between threads).
+
+When input isn't a terminal, entries are single lines and an interrupt ends the console.
 
 ## The database
 

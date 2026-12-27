@@ -20,6 +20,8 @@ Surprises met in this project that the official guide doesn't make obvious. Chec
 - **An exported function needs its symbol in the manifest** (`ffi: Ffi { symbols: [...] }`), and can't fail.
 - **`sql.sqlite` has no `PRAGMA query_only`**, and its read-only transactions accept writes.
 - **`sql.pg` reports a write refused by a read-only transaction as `Error.Transaction`.**
+- **`std.sys.Tty` drops unread input** whenever it changes the mode, so typing ahead is lost. `console/keyboard.blood` calls libc instead.
+- **`sql.Db` isn't `shareable`**, so a forked task can't use it. Give the task its own connection.
 
 ## Upgrading the toolchain
 

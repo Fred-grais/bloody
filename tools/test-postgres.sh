@@ -96,9 +96,18 @@ rows 3 "a confirmed write was lost"
 sed 's/xxx*/(many x)/' "$work/got" > "$work/clean"
 diff -u tools/test-postgres.expected "$work/clean"
 
+# Ctrl-C stops the query on the server too, so the next line needn't wait for the time limit.
+if command -v python3 > /dev/null; then
+  printf '[slow]\ndatabase = "DATABASE_URL"\ntimeout_seconds = 60\n' > "$work/notes/console.toml"
+  BLOODY=$bloody XDG_STATE_HOME="$work/state" python3 tools/test-terminal.py database "$work/notes"
+  [ "$(db "SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(60)%' AND state = 'active' AND pid <> pg_backend_pid()")" = 0 ] || fail "a stopped query is still running"
+else
+  echo "SKIPPED: Ctrl-C during a query, because there is no python3"
+fi
+
 # The password must not have reached any file or message of ours.
 rm "$work/notes/console.toml"
-if grep -rqE "$password|wrong-secret" "$work/cache" "$work/got"; then fail "a password was written down"; fi
+if grep -rqE "$password|wrong-secret" "$work/cache" "$work/state" "$work/got"; then fail "a password was written down"; fi
 
 # A killed console takes its guard and its connections with it.
 printf '[production]\ndatabase = "DATABASE_URL"\n' > "$work/notes/console.toml"
@@ -113,6 +122,6 @@ kill -9 "$pid"
 wait "$pid" 2>/dev/null || true
 exec 3>&-
 sleep 0.5
-[ "$(db "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bloody'")" = 0 ] || fail "a killed console left a connection open"
+[ "$(db "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'bloody%'")" = 0 ] || fail "a killed console left a connection open"
 [ ! -e "/tmp/bloody-$pid-0" ] || fail "a killed console left its folder behind"
 echo "ok: PostgreSQL session"
