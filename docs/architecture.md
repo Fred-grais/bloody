@@ -63,7 +63,8 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 
 - `development` is used unless `--env NAME` is given. An unknown name is an error, never a fallback.
 - Each string is a Blood layer, placed as written in the entry's `provide`. `std.sys.Host` is always there, so a layer's arguments can read environment variables.
-- The file is read again for every line. Services start for every line too, so only what they store outside the process survives (ADR 0002).
+- The file is read again for every line. Services start afresh for every line that uses one, so only what they store outside the process survives (ADR 0002).
+- A line is first compiled with nothing but `std.sys.SystemStdio`. If the compiler says it needs any other service, the whole list is added. Offering all of `std.sys.Host` at first would be wrong: a line could silently get the real clock when the environment replaces it. The one gap is an environment that replaces `std.sys.Stdio`, which lines without other services ignore.
 - Never write a secret in it. The text ends up in the generated source.
 - A layer whose own `let` calls a failing service operation directly, such as `let t = std.sys.Fs.read_text(path)?`, doesn't compile in Blood 0.0.25 (`layer_step`). Move the call into a function.
 

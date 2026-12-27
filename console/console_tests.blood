@@ -57,19 +57,37 @@ test "input starts on the line that errors are mapped from" {
         Draft { code: "MARK" },
         Draft { code: "MARK", failures: ["A"], propagate: true },
         Draft { code: "MARK", failures: ["A", "B"], guess: .Some("i64") },
-        Draft { code: "MARK", failures: ["A"], services: ["s.M.Log", "s.C.File(\"x\")"] },
+        Draft { code: "MARK", failures: ["A"], services: ["s.M.Log", "s.C.File(\"x\")"], wired: true },
     ]
     for d in drafts { assert d.source().lines()[FIRST_LINE - 1] == "MARK" }
     assert drafts[3].source().lines()[SERVICES_LINE - 1].contains("s.M.Log, s.C.File(\"x\")")
 }
 
 test "a broken service is blamed on the environment file, and the input is left alone" {
-    let d = Draft { code: "f()", services: ["s.Nope"] }
+    let d = Draft { code: "f()", services: ["s.Nope"], wired: true }
     let unknown = "[load] rejected unbound_name: unknown layer `s.Nope` in `provide` (bloody_entry/entry.blood) at bloody_entry/entry.blood:4:11"
     assert d.revise(said(unknown), "s") == .None
     assert explain(unknown, d) == "error: console.toml: unknown layer `s.Nope` in `provide`"
     let raises = "[check] rejected unhandled_failure: `s.load` raises `s.A`, which is not handled here (bloody_entry.main) at bloody_entry/entry.blood:4:11 (expr 1)"
     assert d.revise(said(raises), "s") == .None
+}
+
+test "services are left out until the compiler asks for one" {
+    let light = Draft { code: "f()", services: ["s.Real"], start_failures: ["s.Down"] }
+    assert !light.source().contains("s.Real") && !light.source().contains("catch")
+    // The host's clock or files could be ones the environment replaces.
+    assert !light.source().contains("std.sys.Host")
+    let needs = "[check] rejected service_wiring: this call needs `s.Db`, which the enclosing definition does not hold (bloody_entry.main) at bloody_entry/entry.blood:7:1 (expr 5)"
+    let full = Draft { code: "f()", services: ["s.Real"], start_failures: ["s.Down"], wired: true }
+    assert light.revise(said(needs), "s") == .Some(full.clone())
+    assert full.source().contains("s.Real") && full.source().contains("catch")
+    assert full.revise(said(needs), "s") == .None
+}
+
+test "a service's failure is kept apart from the line's own" {
+    let d = Draft { code: "f()", services: ["s.Real"], wired: true }
+    let text = "[check] rejected unhandled_failure: `s.Down` is not handled here (bloody_entry.main) at bloody_entry/entry.blood:4:3 (expr 1)"
+    assert d.revise(said(text), "s") == .Some(Draft { code: "f()", services: ["s.Real"], wired: true, start_failures: ["s.Down"] })
 }
 
 test "a missing service is named" {

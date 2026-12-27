@@ -26,5 +26,6 @@ The file is TOML because a Blood `bundle` can't hold layers that take arguments,
 
 - Every service works the same way, including driver-specific ones such as `sql.sqlite.Sqlite`.
 - Services start afresh for each line. An in-memory database is empty every time, and a transaction can't span lines.
-- With SQLite, a line typed in the console took 1.8 to 3.6 s, because each revision of the draft is another compile. The first line took 14 s. Services with cheaper drivers should be faster, but weren't timed in the console.
+- With SQLite, a line that uses the database takes 1.4 to 2.4 s in the console, and the first of a session about 3 s. At least 1.1 s of that is the final compile, which no build option we tried shortens much. The first line ever took 14 s.
+- So services are left out of a line until the compiler says it needs one. Other lines take 0.15 to 0.5 s, and don't start a service or open a connection.
 - The entry holds the credentials, so nothing can enforce a safety policy against it. That isn't acceptable for production databases. `bridge/` still exists for that, and for transactions that span lines (roadmap step 5).

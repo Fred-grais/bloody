@@ -7,12 +7,18 @@ const MAX_DRAFTS: u64 = 16
 const HELP: str = """
 Type any Blood expression. Public functions of the project are in reach, with or without the
 package name: total(1, 2) or shop.total(1, 2). Edits to the project apply to the next line.
-Services come from console.toml and start afresh for each line.
+Services come from console.toml and start afresh for each line that needs them.
   help   show this
   exit   leave (so does Ctrl-D)
 """
 
 /// An open console on one project.
+/// Only valid for these services, and until the project changes.
+priv struct Learned {
+    services: Vec<str> = [],
+    failures: Vec<str> = [],
+}
+
 priv struct Session {
     project: Project,
     /// The environment asked for on the command line.
@@ -22,6 +28,8 @@ priv struct Session {
     package_dir: str,
     /// Where the compiled entry goes.
     binary: str,
+    /// How the services can fail to start, learned from earlier lines.
+    learned: Learned,
 }
 
 /// Run a console on `project` until the input ends. `cache` is a folder only the user can read.
@@ -38,6 +46,7 @@ pub fn run(project: Project, environment: Option<str>, cache: str) needs {
         mirror: Mirror.new(project.root, copy),
         package_dir: std.path.join(copy, project.member),
         binary: std.path.join(slot, "entry"),
+        learned: Learned {},
     }
     let interactive = std.sys.Stdio.is_tty(0)
     let prompt = match started.name { .Some(name) => "${project.name} ($name)> ", .None => "${project.name}> " }
@@ -46,7 +55,7 @@ pub fn run(project: Project, environment: Option<str>, cache: str) needs {
         if !started.services.is_empty() {
             // The first compile of large packages takes seconds; later ones reuse it.
             std.sys.Stdio.write_out("Preparing services...\n")?
-            let _ = build_line(mut s, "()")?
+            let _ = build_line(mut s, "()", true)?
         }
     }
     let input = std.io.StdinLineReader.new(std.io.Options {})
@@ -90,19 +99,22 @@ priv fn evaluate(mut s: Session, code: str) needs { std.sys.Fs, std.sys.Process,
         std.sys.Stdio.eprintln("error: the console can't keep variables yet. Use a block: { let x = 1u64; x + 1 }")
         return
     }
-    if build_line(mut s, code)? { launch(s)? }
+    if build_line(mut s, code, false)? { launch(s)? }
 }
 
-/// Compile `code`, or say why it can't be. Runs nothing.
-priv fn build_line(mut s: Session, code: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+/// Compile `code`, or say why it can't be. Runs nothing. `wired` includes the services even if the
+/// code doesn't use them.
+priv fn build_line(mut s: Session, code: str, wired: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let environment = try { load_environment(s.project.dir, s.wanted)? } catch {
         e => {
             std.sys.Stdio.eprintln("error: ${e.explain()}")
             return false
         }
     }
-    let _ = s.mirror.sync()?
-    let draft = Draft { code: code.clone(), services: environment.services }
+    if s.mirror.sync()? > 0 || s.learned.services != environment.services {
+        s.learned = Learned { services: environment.services.clone() }
+    }
+    let draft = Draft { code: code.clone(), services: environment.services, wired, start_failures: s.learned.failures.clone() }
     // What the compiler said before we guessed a type. If the guess doesn't help, that is the
     // message that makes sense to the user.
     let unguessed: Option<str> = .None
@@ -121,6 +133,7 @@ priv fn build_line(mut s: Session, code: str) -> bool needs { std.sys.Fs, std.sy
                 }
                 if next.guess != draft.guess { unguessed = .Some(diagnostics[0].clone()) }
                 draft = next
+                s.learned.failures = draft.start_failures.clone()
             }
         }
     }

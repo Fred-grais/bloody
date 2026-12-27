@@ -35,4 +35,11 @@ if find "$work/cache" -name '*.db' | grep -q .; then echo "test-services: the da
 # A service that can't start is reported, and the line doesn't run.
 echo 'count()' | "$bloody" console "$work/notes" --env unreachable > "$work/got" 2>&1
 grep -q '^failed: ' "$work/got" || { echo "test-services: startup failure not reported" >&2; cat "$work/got" >&2; exit 1; }
+# A line that needs no service doesn't start any.
+[ "$(echo '1 + 1' | "$bloody" console "$work/notes" --env unreachable 2>&1)" = "=> 2" ] || { echo "test-services: a service was started for nothing" >&2; exit 1; }
+
+# A line never gets the host's service in place of one the environment replaces.
+printf "[frozen]\nservices = ['std.sys.Clock.Fixed']\n" >> "$work/notes/console.toml"
+printf 'std.sys.Clock.now() == std.sys.Clock.now()\n' | "$bloody" console "$work/notes" --env frozen > "$work/got" 2>&1
+[ "$(cat "$work/got")" = "=> true" ] || { echo "test-services: the real clock was used" >&2; cat "$work/got" >&2; exit 1; }
 echo "ok: services session"
