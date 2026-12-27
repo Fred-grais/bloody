@@ -1,6 +1,6 @@
 # Safety
 
-The console runs arbitrary code against real databases, so mistakes are expensive. These are requirements for the design. None is implemented yet. `--env production` only picks another list of services from `console.toml`: it has no read-only mode, no confirmation and no audit, and the entry opens the database itself.
+The console runs arbitrary code against real databases, so mistakes are expensive. The protections below cover databases named by `database` in `console.toml`. Nothing protects other services: a mailer listed under `[production]` sends real mail, in every mode.
 
 ## Blood itself is a risk
 
@@ -8,17 +8,27 @@ Blood is pre-alpha. Its authors say its cryptography and TLS are unaudited and m
 
 Until that changes, treat production use as a risk the operator accepts knowingly. Prefer a tunnel made by an audited tool, such as SSH, with the console connecting to the local end.
 
-## Requirements
+## What is enforced
 
-1. **Read-only by default** for any environment not marked as development. Writing needs an explicit flag.
-2. **The database enforces read-only, not us.** `sql.ReadOnly` doesn't inspect SQL, so a write sent through a query call still runs. For PostgreSQL, use a role without write privileges, plus `default_transaction_read_only=on` in the connection's `options`. The setting alone isn't enough because a session can turn it off.
-3. **Sandbox mode.** Like `rails console --sandbox`: everything runs in one transaction that is rolled back on exit. Tell the user it can't undo sequence increments, external calls or anything outside the database, and that it holds locks.
-4. **The environment is always visible** in the prompt, including whether writes are allowed.
-5. **Limits.** Set a statement timeout and cap the number of rows printed.
-6. **Never replay.** Recovering from a crash must not re-run earlier entries.
-7. **Credentials** come from the environment or a prompt, not from command-line arguments, which other users can see in the process list. Only the console process holds them. They never reach generated source, history or error output.
-8. **History can contain personal data.** Create the file readable only by its owner, and make it possible to turn off, particularly for production.
+`tools/test-postgres.sh` checks each of these against a real server, except where noted.
+
+1. **Read-only by default** in every environment but `development`. `--write` allows changes, after the user types the environment's name.
+2. **Two barriers against writes.** The guard refuses anything `sql` marks as a write, and runs every other statement in its own read-only transaction, which it always rolls back. PostgreSQL also gets `default_transaction_read_only=on`. SQLite can't refuse a write disguised as a query, so there it runs and is undone.
+3. **`--sandbox`** keeps the whole session in one transaction that is never committed. It can't undo sequence increments or anything outside the database, and it holds locks until the console closes.
+4. **The prompt shows the environment and the mode**, with `WRITE` in capitals outside development (unit test).
+5. **Limits.** A statement may take 30 s, or `timeout_seconds` (PostgreSQL only). A printed result is cut at 20,000 bytes.
+6. **Never replayed.** A line runs once, and nothing re-runs earlier lines.
+7. **Credentials stay in the guard.** `console.toml` holds only the name of an environment variable, and an address there is refused without being repeated. Lines run without that variable. Error messages leave out why a connection failed, because the reason could quote the address.
+
+A project shouldn't rely on this alone. **Use a database role that can't write**: a function that runs with its owner's rights, or a server-side effect such as `pg_terminate_backend`, isn't stopped by a read-only transaction.
+
+## Not done
+
+- History doesn't exist yet. When it does, create the file readable only by its owner, and make it possible to turn off.
+- There is no record of what was run.
+- A sandbox can sit idle holding locks for as long as the console is open.
+- TLS connections are untested.
 
 ## What this doesn't protect against
 
-An entry is native code with the user's own privileges. It can read files, open sockets and start processes. The console guards against accidents, not against a hostile person at the keyboard.
+A line is native code with the user's own privileges. It can read files, open sockets and start processes, and could find the address by looking at the guard process. The console guards against accidents, not against a hostile person at the keyboard.

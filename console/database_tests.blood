@@ -1,0 +1,44 @@
+namespace bloody.console
+
+priv fn environment(name: str) -> Environment { Environment { name: .Some(name.clone()), database: .Some("DATABASE_URL") } }
+
+test "only development can be changed without asking" {
+    assert choose_mode(environment("development"), .None)? == .Write
+    for name in ["production", "staging", "Development", "dev"] { assert choose_mode(environment(name), .None)? == .ReadOnly }
+    assert choose_mode(environment("production"), .Some(.Sandbox))? == .Sandbox
+}
+
+test "asking for a mode without a database is a mistake" {
+    let none = Environment { name: .Some("production") }
+    assert (try choose_mode(none, .Some(.Write))) == .Err(.NoDatabase)
+}
+
+test "the prompt says what lines can do" {
+    assert prompt_label("shop", environment("production"), .ReadOnly) == "shop (production, read-only)"
+    assert prompt_label("shop", environment("production"), .Write) == "shop (production, WRITE)"
+    assert prompt_label("shop", environment("production"), .Sandbox) == "shop (production, sandbox)"
+    assert prompt_label("shop", environment("development"), .Write) == "shop (development)"
+    assert prompt_label("shop", Environment {}, .Write) == "shop"
+}
+
+test "a database is named by its variable, and never quoted back" {
+    let e = parse_environment("[production]\ndatabase = \"DATABASE_URL\"\ntimeout_seconds = 5", .Some("production"))?
+    assert e.database == .Some("DATABASE_URL") && e.timeout_seconds == 5
+    let said = try { parse_environment("[production]\ndatabase = \"postgres://me:hunter2@db/x\"", .Some("production"))?; "accepted" } catch { e => e.explain() }
+    assert said.contains("not the address") && !said.contains("hunter2")
+}
+
+test "a protected environment can't open a database around the guard" {
+    let text = "[development]\nservices = ['sql.sqlite.Memory']\n[production]\nservices = ['sql.pg.Open(x)']"
+    assert parse_environment(text, .None)?.services.len() == 1
+    let said = try { parse_environment(text, .Some("production"))?; "accepted" } catch { e => e.explain() }
+    assert said.contains("nothing stops writes")
+}
+
+test "the manifest copy allows the network only where there are limits" {
+    assert allow_net("Package { caps: [.Fs] }") == "Package { caps: [.Net, .Fs] }"
+    assert allow_net("Package { caps: [.Net] }") == "Package { caps: [.Net] }"
+    let inner = "Package { deps: [Dep { caps: [.Fs] }] }"
+    assert allow_net(inner) == inner
+    assert allow_net("Package { deps: [Dep { caps: [.Fs] }], caps: [.Fs] }") == "Package { deps: [Dep { caps: [.Fs] }], caps: [.Net, .Fs] }"
+}

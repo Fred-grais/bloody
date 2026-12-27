@@ -10,8 +10,8 @@ test "flags are recognised" {
 }
 
 test "console takes a folder and an environment, in either order" {
-    let both = Command.Console { dir: "shop", environment: .Some("production") }
-    assert parse_command(["console"]) == .Console { dir: ".", environment: .None }
+    let both = Command.Console { dir: "shop", options: bloody.console.Options { environment: .Some("production") } }
+    assert parse_command(["console"]) == .Console { dir: ".", options: bloody.console.Options {} }
     assert parse_command(["console", "shop", "--env", "production"]) == both
     assert parse_command(["console", "--env", "production", "shop"]) == both
 }
@@ -20,6 +20,12 @@ test "a console option that isn't understood stops the console from opening" {
     assert parse_command(["console", "--env"]) == .Unknown("--env")
     assert parse_command(["console", "--evn", "production"]) == .Unknown("--evn")
     assert parse_command(["console", "a", "b"]) == .Unknown("b")
+}
+
+test "a mode can be asked for once" {
+    let sandbox = bloody.console.Options { environment: .Some("production"), mode: .Some(.Sandbox) }
+    assert parse_command(["console", "--sandbox", "--env", "production"]) == .Console { dir: ".", options: sandbox }
+    assert parse_command(["console", "--sandbox", "--write"]) == .Unknown("--write")
 }
 
 test "anything else is reported by name" {

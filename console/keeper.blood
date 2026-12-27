@@ -157,8 +157,9 @@ pub enum Outcome {
 @derive(Copy, Eq, Show)
 pub struct KeeperError {}
 
-/// Start a keeper in `dir` and connect to it. `toolchain` is the project's pin, if it has one.
-pub fn start_keeper(dir: str, work_dir: str, toolchain: Option<str>) -> std.os.Fd needs {
+/// Start a keeper in `dir` and connect to it. `toolchain` is the project's pin, if it has one, and
+/// `env` the environment lines get instead of ours.
+pub fn start_keeper(dir: str, work_dir: str, toolchain: Option<str>, env: Option<Vec<str>>) -> std.os.Fd needs {
     std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Unix
 } fails { KeeperError, std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
@@ -180,6 +181,7 @@ pub fn start_keeper(dir: str, work_dir: str, toolchain: Option<str>) -> std.os.F
     let launch = std.sys.command(std.path.join(dir, "keeper"))
     std.sys.arg(mut launch, socket)
     launch.cwd = work_dir.clone()
+    launch.env = env.clone()
     launch.stdout = .Inherit
     launch.stderr = .Inherit
     let launched = std.sys.Process.run_status(launch)?
@@ -193,7 +195,7 @@ priv fn private_folder() -> str needs { std.sys.Fs, std.sys.Process } fails { st
     let pid = std.sys.Process.pid()
     let n: u64 = 0
     loop {
-        let path = "/tmp/bloody-$pid-$n"
+        let path = "${bloody.guard.FOLDER_PREFIX}$pid-$n"
         // Creating it fails if anything is there already, so nobody can prepare it for us.
         try {
             std.sys.Fs.create_dir_mode(path, 0o700)?

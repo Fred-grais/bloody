@@ -19,6 +19,9 @@ const UNKNOWN: str = "Unknown"
 /// The line of the generated file that holds the first line of input.
 const FIRST_LINE: u64 = 7
 
+/// Longer results are cut, in bytes. A query can return a whole table.
+const MAX_SHOWN: u64 = 20000
+
 /// One way of compiling a line of input.
 @derive(Eq, Show)
 pub struct Draft {
@@ -87,7 +90,9 @@ priv fn Draft.after_input(d: Draft) -> str {
     let mark = if d.propagate { "?" } else { "" }
     let copy = if d.copies { ".clone()" } else { "" }
     let shown = match d.unprintable { .Some(t) => "($t, which has no Show)", .None => "$$bloody_v" }
-    "$mark$copy\nlet _ = try std.sys.Stdio.write_out(\"=> $shown\\n\")"
+    let show = "let bloody_s = \"$shown\"; let bloody_n = if bloody_s.len() > $MAX_SHOWN { std.text.floor_char_boundary(bloody_s, $MAX_SHOWN) } else { bloody_s.len() }"
+    let print = "let _ = try std.sys.Stdio.write_out(if bloody_n < bloody_s.len() { \"=> $${bloody_s[0..bloody_n]}\\n(cut: $${bloody_s.len()} bytes in all)\\n\" } else { \"=> $$bloody_s\\n\" })"
+    "$mark$copy\n$show; $print"
 }
 
 pub fn Draft.source(d: Draft) -> str {

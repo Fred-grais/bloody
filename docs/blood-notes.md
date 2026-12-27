@@ -18,6 +18,8 @@ Surprises met in this project that the official guide doesn't make obvious. Chec
 - **Two builds of the same source cancel each other**: the older one stops with `source was superseded by a newer owner`. Build once and share the binary.
 - **`--emit dylib` leaves out the package's `c_sources`**, so loading it fails with an undefined symbol.
 - **An exported function needs its symbol in the manifest** (`ffi: Ffi { symbols: [...] }`), and can't fail.
+- **`sql.sqlite` has no `PRAGMA query_only`**, and its read-only transactions accept writes.
+- **`sql.pg` reports a write refused by a read-only transaction as `Error.Transaction`.**
 
 ## Upgrading the toolchain
 

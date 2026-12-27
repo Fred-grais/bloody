@@ -8,14 +8,16 @@ pub struct Mirror {
     pub to: str,
     /// The manifest to add [[LINE_SYMBOL]] to, relative to `from`.
     pub manifest: str,
+    /// Also let lines use the network, to reach the guard.
+    pub net: bool,
     priv seen: Map<str, Stamp>,
 }
 
 @derive(Copy, Eq)
 priv struct Stamp { len: u64, modified: std.time.Timestamp, inode: u64 }
 
-pub fn Mirror.new(from: str, to: str, manifest: str) -> Mirror {
-    Mirror { from: from.clone(), to: to.clone(), manifest: manifest.clone(), seen: Map.new() }
+pub fn Mirror.new(from: str, to: str, manifest: str, net: bool) -> Mirror {
+    Mirror { from: from.clone(), to: to.clone(), manifest: manifest.clone(), net, seen: Map.new() }
 }
 
 /// Copy what changed since last time and delete what is gone. Returns how many files changed.
@@ -58,7 +60,7 @@ priv fn copy_dir(m: Mirror, rel: str, mut found: Map<str, Stamp>) -> u64 needs {
                 let src = std.path.join(m.from, path)
                 let st = std.sys.Fs.stat(src)?
                 let stamp = Stamp { len: st.len, modified: st.modified, inode: st.inode }
-                if m.seen.lookup(path) != .Some(stamp) && copy_file(src, std.path.join(m.to, path), path == m.manifest)? { changed += 1 }
+                if m.seen.lookup(path) != .Some(stamp) && copy_file(src, std.path.join(m.to, path), path == m.manifest, m.net)? { changed += 1 }
                 found.insert(path, stamp)
             }
             // Blood wouldn't read these either.
@@ -69,9 +71,12 @@ priv fn copy_dir(m: Mirror, rel: str, mut found: Map<str, Stamp>) -> u64 needs {
 }
 
 /// False if `to` already had the same content.
-priv fn copy_file(from: str, to: str, is_manifest: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn copy_file(from: str, to: str, is_manifest: bool, net: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(from)?
-    if is_manifest { bytes = std.bytes.of_str(declare_line_symbol(std.text.from_utf8_lossy(bytes))) }
+    if is_manifest {
+        let text = declare_line_symbol(std.text.from_utf8_lossy(bytes))
+        bytes = std.bytes.of_str(if net { allow_net(text) } else { text })
+    }
     if std.sys.Fs.exists(to)? && std.sys.Fs.read(to)? == bytes { return false }
     std.sys.Fs.write(to, bytes)?
     true

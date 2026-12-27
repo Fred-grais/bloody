@@ -32,11 +32,23 @@ diff -u "$work/want" "$work/got"
 
 if find "$work/cache" -name '*.db' | grep -q .; then echo "test-services: the database was copied" >&2; exit 1; fi
 
+# The same database through the guard: read-only, then in a sandbox.
+printf 'count()\nadd("no")\n' | DATABASE_URL=sqlite:notes.db "$bloody" console "$work/notes" --env production > "$work/got" 2>&1
+grep -q '^=> 2$' "$work/got" && grep -q '^refused: ' "$work/got" || { echo "test-services: read-only mode" >&2; cat "$work/got" >&2; exit 1; }
+printf 'add("sand")\ncount()\n' | DATABASE_URL=sqlite:notes.db "$bloody" console "$work/notes" --env production --sandbox > "$work/got" 2>&1
+grep -q '^=> 3$' "$work/got" || { echo "test-services: sandbox" >&2; cat "$work/got" >&2; exit 1; }
+[ "$(echo 'count()' | "$bloody" console "$work/notes" 2>&1)" = "=> 2" ] || { echo "test-services: a change got through" >&2; exit 1; }
+
+# A driver under `services` would get around the guard.
+printf "[production]\nservices = ['sql.sqlite.Open(\"notes.db\", .{})']\n" > "$work/notes/console.toml"
+if echo 'count()' | "$bloody" console "$work/notes" --env production > "$work/got" 2>&1; then echo "test-services: the guard was bypassed" >&2; exit 1; fi
+
 # A service that can't start is reported, and the line doesn't run.
-echo 'count()' | "$bloody" console "$work/notes" --env unreachable > "$work/got" 2>&1
+printf "[development]\nservices = ['sql.sqlite.Open(\"missing/notes.db\", .{})']\n" > "$work/notes/console.toml"
+echo 'count()' | "$bloody" console "$work/notes" > "$work/got" 2>&1
 grep -q '^failed: ' "$work/got" || { echo "test-services: startup failure not reported" >&2; cat "$work/got" >&2; exit 1; }
 # A line that needs no service doesn't start any.
-[ "$(echo '1 + 1' | "$bloody" console "$work/notes" --env unreachable 2>&1)" = "=> 2" ] || { echo "test-services: a service was started for nothing" >&2; exit 1; }
+[ "$(echo '1 + 1' | "$bloody" console "$work/notes" 2>&1)" = "=> 2" ] || { echo "test-services: a service was started for nothing" >&2; exit 1; }
 
 # A line never gets the host's service in place of one the environment replaces.
 printf "[frozen]\nservices = ['std.sys.Clock.Fixed']\n" >> "$work/notes/console.toml"

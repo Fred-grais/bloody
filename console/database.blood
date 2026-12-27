@@ -1,0 +1,91 @@
+/// The console's side of the guard: choosing what lines may do, and starting it.
+namespace bloody.console
+
+/// The user didn't type the environment's name.
+@derive(Copy, Eq, Show)
+pub struct NotConfirmed {}
+
+/// The guard didn't start, and has said why.
+@derive(Copy, Eq, Show)
+pub struct GuardError {}
+
+/// What lines may do: what was asked for, or else only reading unless this is development.
+pub fn choose_mode(e: Environment, asked: Option<bloody.guard.Mode>) -> bloody.guard.Mode fails { EnvironmentError } {
+    if asked is .Some(mode) {
+        if e.database is .None { fail .NoDatabase }
+        return mode
+    }
+    if e.is_protected() { .ReadOnly } else { .Write }
+}
+
+/// What the prompt says before `>`.
+pub fn prompt_label(project: str, e: Environment, mode: bloody.guard.Mode) -> str {
+    let .Some(name) = e.name else { return project.clone() }
+    if e.database is .None { return "$project ($name)" }
+    match mode {
+        .ReadOnly => "$project ($name, read-only)"
+        .Sandbox => "$project ($name, sandbox)"
+        .Write => if e.is_protected() { "$project ($name, WRITE)" } else { "$project ($name)" }
+    }
+}
+
+/// Start the guard if the environment has a database. `socket` is in a folder made for it, which is
+/// removed if it doesn't start.
+priv fn start_guard_if_needed(e: Environment, mode: bloody.guard.Mode, socket: Option<str>, work_dir: str) -> Option<std.sys.IoChild> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Stdio
+} fails { GuardError, std.sys.IoError } {
+    let .Some(variable) = e.database else { return .None }
+    let .Some(path) = socket else { return .None }
+    let settings = bloody.guard.Settings { socket: path.clone(), mode, variable: variable.clone(), timeout_seconds: e.timeout_seconds }
+    let started = try { start_guard(settings, work_dir)? } catch {
+        GuardError { .. } => {
+            discard_folder(std.path.parent(path) ?? path)
+            fail GuardError {}
+        }
+        std.sys.IoError { path: at, kind } => fail std.sys.IoError { path: at, kind }
+    }
+    .Some(move started)
+}
+
+/// Start the guard for the database named by `variable` and wait until lines can connect.
+priv fn start_guard(settings: bloody.guard.Settings, work_dir: str) -> std.sys.IoChild needs {
+    std.sys.Process
+} fails { GuardError, std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, "guard")
+    for a in settings.to_args() { std.sys.arg(mut cmd, a) }
+    cmd.cwd = work_dir.clone()
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Inherit
+    let guard = std.sys.spawn_io(cmd, options)?
+    let said = std.bytes.Bytes.new()
+    while (said.to_str() ?? "") != "${bloody.guard.READY}\n" {
+        let n = try guard.read_stdout_some(mut said)
+        let more = match n { .Ok(count) => count > 0, .Err(_) => false }
+        if !more {
+            std.sys.IoChild.abort(move guard)
+            fail GuardError {}
+        }
+    }
+    move guard
+}
+
+/// Our environment as `NAME=value`, without `secret`.
+priv fn environment_without(secret: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        if pair.0 != secret { out.push("${pair.0}=${pair.1}") }
+    }
+    out
+}
+
+/// Put the entry's half of the bridge next to the entry, or make sure it isn't there.
+priv fn place_bridge(package_dir: str, wanted: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(package_dir, "$ENTRY_DIR/bridge")
+    if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
+    if !wanted { return }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "wire.blood"), BRIDGE_WIRE)?
+    std.sys.write_text(std.path.join(dir, "frame.blood"), BRIDGE_FRAME)?
+    std.sys.write_text(std.path.join(dir, "client.blood"), BRIDGE_CLIENT)?
+}

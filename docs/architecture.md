@@ -1,6 +1,6 @@
 # Architecture
 
-The prompt with its environments and variables (`console/`) and the database bridge (`bridge/`) are built but not yet joined; the rest is not built. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
+"Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
 
 ## The problem
 
@@ -85,7 +85,21 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 - A variable must be `std.Storable`. A value borrowed from another variable is cloned.
 - The keeper starts with the first variable and exits when the console's end of the socket closes, even if the console is killed. The socket's folder in `/tmp` is private and is removed as soon as they have connected.
 
-## The database bridge
+## The database
+
+```text
+ line  -- sql.Db calls, bridge/ -->  guard: policy  -->  database
+```
+
+| File | Role |
+|---|---|
+| `console/database.blood` | Chooses the mode, starts the guard, gives lines the bridge and hides the address from them |
+| `guard/process.blood` | The guard: connects, then serves lines until the console ends |
+| `guard/policy.blood` | The read-only and sandbox rules, as layers around the connection |
+
+ADR 0004 says why, and `docs/safety.md` what it guarantees.
+
+## The bridge
 
 | File | Role |
 |---|---|
@@ -102,10 +116,6 @@ Behaviour to rely on:
 - A result over 64 MiB fails with `Usage`, after the statement has run.
 
 Limits so far: `serve` handles one connection and blocks while a query runs, so killing an entry doesn't cancel its query. Services specific to a driver, such as `sql.sqlite.Sqlite` or `sql.pg.Pg`, don't cross the bridge.
-
-## Unproven
-
-Running entries through the bridge from an environment, so that a production database is never opened by the entry itself.
 
 ## Production
 

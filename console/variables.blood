@@ -83,6 +83,32 @@ pub fn declare_line_symbol(manifest: str) -> str {
     "${manifest[0..at]}$text${manifest[at..manifest.len()]}"
 }
 
+/// A copy of a package's manifest that lets a line reach the guard's socket. A package without
+/// `caps` has no limits to widen.
+pub fn allow_net(manifest: str) -> str {
+    let at = top_level_position(manifest, "caps")
+    let .Some(open) = position_after(manifest, at, "[") else { return manifest.clone() }
+    let list = before(manifest[open..manifest.len()], "]") ?? ""
+    if list.contains(".Net") { return manifest.clone() }
+    "${manifest[0..open]}.Net, ${manifest[open..manifest.len()]}"
+}
+
+/// Like [[code_position]], for a field of the package itself rather than of something inside it.
+priv fn top_level_position(text: str, name: str) -> u64 {
+    let from: u64 = 0
+    loop {
+        let at = from + code_position(text[from..text.len()], name)
+        if at >= text.len() { return text.len() }
+        let depth: u64 = 0
+        for i in 0..at {
+            if text.byte(i) == '{' { depth += 1 }
+            if text.byte(i) == '}' && depth > 0 { depth -= 1 }
+        }
+        if depth == 1 { return at }
+        from = at + name.len()
+    }
+}
+
 /// Where the word `name` first appears outside strings and comments, or the length of `text`.
 priv fn code_position(text: str, name: str) -> u64 {
     let quoted = false

@@ -1,0 +1,35 @@
+# development
+=> 1
+=> 1
+=> 2
+=> Option.None
+# production, read-only
+=> 2
+refused: this console is read-only. Leave and reopen it with --write, or with --sandbox to try something that is undone at the end
+failed: Error.Usage
+note: the database refuses writes, because this console is read-only. Leave and reopen it with --write, or with --sandbox to try something that is undone at the end
+failed: Error.Transaction
+=> off
+note: the database refuses writes, because this console is read-only. Leave and reopen it with --write, or with --sandbox to try something that is undone at the end
+failed: Error.Transaction
+refused: `COMMIT` would end the transaction that protects this console. Use `sql.tx` instead
+failed: Error.Usage
+failed: Error.Timeout
+=> (many x)
+(cut: 30000 bytes in all)
+=> 2
+# sandbox
+=> 1
+failed: Error.UniqueViolation
+=> 3
+refused: `COMMIT` would end the transaction that protects this console. Use `sql.tx` instead
+failed: Error.Usage
+=> 6
+# write, not confirmed
+Lines will be able to change the production database for good. Type production to go on: bloody: not confirmed, so nothing was opened
+# write, confirmed
+Lines will be able to change the production database for good. Type production to go on: => 1
+# wrong password
+bloody: the database in DATABASE_URL can't be used: Error.Connection
+# address in the file
+bloody: console.toml: `database` in [development] must be the name of an environment variable that holds the address, not the address

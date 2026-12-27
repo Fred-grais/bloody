@@ -6,6 +6,7 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 blood check
 blood lint
+sh tools/embed-bridge.sh --check
 blood build bloody.main -o "$out/bloody"
 "$out/bloody" --version
 export BLOODY="$out/bloody"
@@ -14,10 +15,12 @@ blood test > "$out/unit" 2>&1 & unit=$!
 sh tools/test-console.sh > "$out/console" 2>&1 & console=$!
 sh tools/test-services.sh > "$out/services" 2>&1 & services=$!
 sh tools/test-variables.sh > "$out/variables" 2>&1 & variables=$!
-failed=0
-wait "$unit" || failed=1
-wait "$console" || failed=1
-wait "$services" || failed=1
-wait "$variables" || failed=1
-cat "$out/unit" "$out/console" "$out/services" "$out/variables"
-[ "$failed" = 0 ]
+sh tools/test-postgres.sh > "$out/postgres" 2>&1 & postgres=$!
+failed=
+wait "$unit" || failed="$failed unit"
+wait "$console" || failed="$failed console"
+wait "$services" || failed="$failed services"
+wait "$variables" || failed="$failed variables"
+wait "$postgres" || failed="$failed postgres"
+cat "$out/unit" "$out/console" "$out/services" "$out/variables" "$out/postgres"
+[ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; }

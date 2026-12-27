@@ -140,7 +140,7 @@ test "the mirror follows edits and deletions, and copies only what the compiler 
         std.sys.write_text("/p/dev.db", "customers")?
         std.sys.Fs.make_dir_all("/copy")?
         std.sys.write_text("/copy/dev.db", "left by an older version")?
-        let m = Mirror.new("/p", "/copy", "package.blood")
+        let m = Mirror.new("/p", "/copy", "package.blood", false)
         assert m.sync()? == 3
         assert m.sync()? == 0
         assert std.sys.Fs.read_text("/copy/sub/b.blood")? == "two"

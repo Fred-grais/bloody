@@ -1,0 +1,125 @@
+/// The guard: a process that holds the database connection for a console.
+///
+/// It is the only one that knows the address and password. Lines reach it through `bridge/`.
+namespace bloody.guard
+
+/// How the guard is started. `variable` names the environment variable holding the address, so that
+/// the address itself never appears in a process list.
+@derive(Eq, Show)
+pub struct Settings {
+    /// Where lines connect, alone in a folder that is removed when the guard ends.
+    pub socket: str,
+    pub mode: Mode,
+    pub variable: str,
+    /// How long one statement may take, or 0 for no limit.
+    pub timeout_seconds: u64,
+}
+
+/// What the names of the console's temporary folders start with.
+pub const FOLDER_PREFIX: str = "/tmp/bloody-"
+
+/// Printed once lines can connect.
+pub const READY: str = "ready"
+
+pub fn Settings.to_args(s: Settings) -> Vec<str> {
+    let mode = match s.mode { .ReadOnly => "read-only", .Write => "write", .Sandbox => "sandbox" }
+    [s.socket.clone(), mode.clone(), s.variable.clone(), "${s.timeout_seconds}"].to_vec()
+}
+
+pub fn Settings.from_args(args: [str]) -> Option<Settings> {
+    if args.len() != 4 { return .None }
+    let mode: Mode = match args[1] { "read-only" => .ReadOnly, "write" => .Write, "sandbox" => .Sandbox, _ => return .None }
+    let seconds: Option<u64> = try std.num.parse_u64(args[3])
+    let .Some(timeout_seconds) = seconds else { return .None }
+    .Some(Settings { socket: args[0].clone(), mode, variable: args[2].clone(), timeout_seconds })
+}
+
+/// Serve lines until our input closes, which happens when the console ends, however it ends.
+pub fn run(s: Settings) -> u8 needs {
+    std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots,
+    std.sys.Unix, std.tasks.Tasks
+} {
+    let .Some(url) = std.sys.Env.var(s.variable) else { return complain("the environment variable ${s.variable} is not set") }
+    let done = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        let parsed = try pg.Config.from_url(url)
+        // The error could quote the address, so leave it out.
+        let .Ok(config) = parsed else { return complain("${s.variable} is not a PostgreSQL address this client understands") }
+        config.application_name = "bloody"
+        config.options = connection_options(config.options, s)
+        let pool = sql.pg.PoolConfig.from_pg(config)
+        pool.max_size = 4
+        try { provide { sql.pg.Open(pool) } { serve_mode(s)? } }
+    } else if url.starts_with("sqlite:") {
+        let path = url["sqlite:".len()..url.len()].clone()
+        let found = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+        // SQLite would create it, and an empty database looks like lost data.
+        if !found { return complain("the database file named by ${s.variable} doesn't exist") }
+        try { provide { sql.sqlite.Open(path, .{}) } { serve_mode(s)? } }
+    } else {
+        return complain("${s.variable} must start with postgres:// or sqlite:")
+    }
+    match done {
+        .Ok(_) => 0
+        .Err(e) => complain("the database in ${s.variable} can't be used: $e")
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloody: $why")
+    1
+}
+
+/// Settings every connection starts with, after any the address already has.
+pub fn connection_options(given: str, s: Settings) -> str {
+    let out = given.clone()
+    if s.mode is .ReadOnly { out = "$out -c default_transaction_read_only=on" }
+    if s.timeout_seconds > 0 { out = "$out -c statement_timeout=${s.timeout_seconds}s" }
+    out.trim().clone()
+}
+
+priv fn serve_mode(s: Settings) needs { sql.Db, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } fails { sql.Error } {
+    let _ = sql"SELECT 1".scalar<i64>()?
+    match s.mode {
+        .Write => serve_all(s.socket)?
+        .ReadOnly => provide { ReadOnly } { serve_all(s.socket)? }
+        .Sandbox => {
+            // Never committed: the database drops it when we exit.
+            let outer = sql.Db.begin(.Deferred)?
+            provide { Sandbox(outer) } { serve_all(s.socket)? }
+        }
+    }
+}
+
+/// Lines run one at a time, so one connection at a time is enough.
+priv fn serve_all(socket: str) needs { sql.Db, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } fails { sql.Error } {
+    let opened = try std.sys.Unix.listen_with_mode(socket, 8, 0o600)
+    let .Ok(listener) = move opened else { fail sql.Error.Connection }
+    defer std.sys.Net.close_quiet(move listener)
+    let told = try std.sys.Stdio.write_out("$READY\n")
+    if told is .Err(_) { return }
+    scope {
+        let watcher = fork { exit_with_console(socket) }
+        loop {
+            let accepted = try std.sys.Unix.accept(listener)
+            let .Ok(fd) = move accepted else { break }
+            defer std.sys.Net.close_quiet(move fd)
+            try { bloody.bridge.serve(fd)? } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => std.sys.Stdio.eprintln("warning: a line lost its connection to the database")
+                e => std.sys.Stdio.eprintln("warning: couldn't roll back what a line left open: $e")
+            }
+        }
+        std.tasks.Task.join_ok(move watcher)
+    }
+}
+
+priv fn exit_with_console(socket: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    loop {
+        let line: Option<Option<str>> = try input.next_line()
+        if !(line is .Some(.Some(_))) { break }
+    }
+    let folder = std.path.parent(socket) ?? ""
+    // Only ever a folder the console made for this.
+    let removed = if folder.starts_with(FOLDER_PREFIX) { try std.sys.Fs.remove_tree(folder) } else { try std.sys.Fs.remove(socket) }
+    std.sys.Process.exit(if removed is .Ok(_) { 0 } else { 1 })
+}

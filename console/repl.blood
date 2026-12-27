@@ -35,31 +35,61 @@ priv struct Session {
     variables: Vec<Variable>,
     /// How many lines ran in the keeper. Each needs its own file: a loaded image can't be replaced.
     images: u64,
+    /// Where lines reach the database, if there is one.
+    socket: Option<str>,
+    /// The environment lines get instead of ours, to keep the database's address from them.
+    child_env: Option<Vec<str>>,
+}
+
+/// What was asked for on the command line.
+@derive(Eq, Show)
+pub struct Options {
+    pub environment: Option<str> = .None,
+    pub mode: Option<bloody.guard.Mode> = .None,
 }
 
 /// Run a console on `project` until the input ends. `cache` is a folder only the user can read.
-pub fn run(project: Project, environment: Option<str>, cache: str) needs {
-    std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix
-} fails { EnvironmentError, TooManyConsoles, std.sys.IoError, std.Malformed, std.io.TooLong } {
-    let started = load_environment(project.dir, environment)?
+pub fn run(project: Project, options: Options, cache: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix
+} fails { EnvironmentError, GuardError, NotConfirmed, TooManyConsoles, std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let started = load_environment(project.dir, options.environment)?
+    let mode = choose_mode(started, options.mode)?
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    if mode is .Write && started.is_protected() && started.database is .Some(_) {
+        let name = started.name ?? ""
+        std.sys.Stdio.write_out("Lines will be able to change the $name database for good. Type $name to go on: ")?
+        if (input.next_line()? ?? "").trim() != name { fail NotConfirmed {} }
+    }
     let Slot { dir: slot, lock } = claim_slot(project, cache)?
     defer std.sys.Fs.close_quiet(move lock)
     let copy = std.path.join(slot, "src")
     let s = Session {
         project: project.clone(),
-        wanted: environment.clone(),
-        mirror: Mirror.new(project.root, copy, std.path.join(project.member, "package.blood")),
+        wanted: options.environment.clone(),
+        mirror: Mirror.new(project.root, copy, std.path.join(project.member, "package.blood"), started.database is .Some(_)),
         package_dir: std.path.join(copy, project.member),
         binary: std.path.join(slot, "entry"),
         learned: Learned {},
         variables: [],
         images: 0,
+        socket: .None,
+        child_env: .None,
     }
+    place_bridge(s.package_dir, started.database is .Some(_))?
+    if started.database is .Some(variable) {
+        s.socket = .Some(std.path.join(private_folder()?, "socket"))
+        s.child_env = .Some(environment_without(variable))
+    }
+    let guard = start_guard_if_needed(started, mode, s.socket, project.dir)?
+    defer close_guard(move guard)
     let interactive = std.sys.Stdio.is_tty(0)
-    let prompt = match started.name { .Some(name) => "${project.name} ($name)> ", .None => "${project.name}> " }
+    let prompt = "${prompt_label(project.name, started, mode)}> "
     if interactive {
         std.sys.Stdio.write_out("bloody console on ${project.name}. Type help for help.\n")?
-        if !started.services.is_empty() {
+        if started.is_protected() && started.database is .Some(_) && !started.services.is_empty() {
+            std.sys.Stdio.write_out("The mode applies to the database only. Other services act for real.\n")?
+        }
+        if !started.services.is_empty() || started.database is .Some(_) {
             // The first compile of large packages takes seconds; later ones reuse it.
             std.sys.Stdio.write_out("Preparing services...\n")?
             let _ = build_line(mut s, Draft { code: "()", wired: true })?
@@ -67,7 +97,6 @@ pub fn run(project: Project, environment: Option<str>, cache: str) needs {
     }
     let keeper: Option<std.os.Fd> = .None
     defer close_keeper(move keeper)
-    let input = std.io.StdinLineReader.new(std.io.Options {})
     loop {
         if interactive { std.sys.Stdio.write_out(prompt)? }
         let .Some(line) = input.next_line()? else {
@@ -104,6 +133,16 @@ priv fn claim_slot(project: Project, cache: str) -> Slot needs { std.sys.Fs } fa
     fail TooManyConsoles {}
 }
 
+priv fn close_guard(move guard: Option<std.sys.IoChild>) needs { std.sys.Process, std.sys.Stdio } {
+    match move guard {
+        // It ends by itself once we close its input.
+        .Some(child) => {
+            if (try std.sys.IoChild.close_exit(move child)) is .Err(_) { std.sys.Stdio.eprintln("warning: the database guard didn't end cleanly") }
+        }
+        .None => {}
+    }
+}
+
 priv fn close_keeper(move keeper: Option<std.os.Fd>) needs { std.sys.Net } {
     match move keeper {
         .Some(fd) => std.sys.Net.close_quiet(move fd)
@@ -137,7 +176,7 @@ priv fn launch_kept(mut s: Session, mut keeper: Option<std.os.Fd>, line: Draft) 
 } fails { std.sys.IoError, std.Malformed } {
     if keeper is .None {
         let pin = manifest_value(std.sys.Fs.read_text(std.path.join(s.project.dir, "package.blood"))?, "toolchain")
-        let started = try { start_keeper(std.path.join(std.path.parent(s.binary) ?? "", "keeper"), s.project.dir, pin)? } catch {
+        let started = try { start_keeper(std.path.join(std.path.parent(s.binary) ?? "", "keeper"), s.project.dir, pin, s.child_env)? } catch {
             KeeperError { .. } => return
             std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
         }
@@ -180,6 +219,7 @@ priv fn build_line(mut s: Session, line: Draft) -> Option<Draft> needs { std.sys
             return .None
         }
     }
+    if s.socket is .Some(socket) { environment.services.push("$ENTRY_DIR.bridge.Remote(\"$socket\")") }
     if s.mirror.sync()? > 0 || s.learned.services != environment.services {
         s.learned = Learned { services: environment.services.clone() }
     }
@@ -255,6 +295,7 @@ priv struct Report {
 priv fn launch(s: Session) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = std.sys.command(s.binary)
     cmd.cwd = s.project.dir.clone()
+    cmd.env = s.child_env.clone()
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit
     match std.sys.Process.run_status(cmd)?.status {

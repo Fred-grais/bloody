@@ -2,7 +2,7 @@
 
 A generic interactive console for Blood projects, in the spirit of `rails console`: type Blood code and have it run with your whole application in reach, in development and in production. The database is one service among others; don't let it shape everything.
 
-Status: `bloody console` evaluates one line at a time (`console/`). It provides the services a project lists in `console.toml` and keeps variables between lines. `bridge/` lets compiled entries use a database held by another process, but isn't connected to the console. Pick work from `docs/roadmap.md`.
+Status: `bloody console` evaluates one line at a time (`console/`). It provides the services a project lists in `console.toml` and keeps variables between lines. A guard process (`guard/`) holds the database connection and enforces read-only and sandbox modes; lines reach it through `bridge/`. Pick work from `docs/roadmap.md`.
 
 "Blood" here is Anomaly's language ([anomalyco/blood](https://github.com/anomalyco/blood), blood-lang.org). `jkindrix/blood` is an unrelated language with the same name; ignore its docs and syntax.
 
@@ -25,6 +25,8 @@ Blood is newer than most training data and breaks compatibility between releases
 | Test a whole console session | `sh tools/test-console.sh` |
 | Test a session that uses variables | `sh tools/test-variables.sh` |
 | Test a session that uses a database | `sh tools/test-services.sh` |
+| Test safety on a real PostgreSQL, if installed | `sh tools/test-postgres.sh` |
+| Copy `bridge/` into the console after changing it | `sh tools/embed-bridge.sh` |
 | Time a changed entry; run after touching `bridge/` | `sh tools/time-entry.sh` |
 | Finish gate, required before calling work done | `sh tools/check.sh` |
 
@@ -40,6 +42,7 @@ Blood is newer than most training data and breaks compatibility between releases
 
 ## Rules
 
+- Database rules belong in `guard/policy.blood`, never in code compiled with the line, which could remove them.
 - Never copy a project's data into the mirror. It holds only files the compiler reads.
 - Never run a line more than once. Retry only code the compiler refused.
 - Never re-run earlier entries to rebuild state. They may have written to a real database.

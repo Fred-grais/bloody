@@ -1,5 +1,7 @@
 [development]
 services = ['sql.sqlite.Open("notes.db", .{})']
 
-[unreachable]
-services = ['sql.sqlite.Open("missing/notes.db", .{})']
+# Read-only unless opened with --write or --sandbox. DATABASE_URL holds the address, such as
+# sqlite:notes.db or postgres://user:password@host/name.
+[production]
+database = "DATABASE_URL"

@@ -1,0 +1,84 @@
+namespace bloody.guard
+
+@derive(Copy, sql.Row)
+priv struct Made { id: i64 }
+
+priv fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT UNIQUE); INSERT INTO t(name) VALUES ('kept')")?
+}
+
+priv fn count() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM t".scalar<i64>()? }
+
+priv fn insert(name: str) -> i64 needs { sql.Db } fails { sql.Error } { sql"INSERT INTO t(name) VALUES ($name)".exec()? }
+
+priv fn count_in_tx() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> i64 { tx.scalar<i64>(sql"SELECT count(*) FROM t")? })?
+}
+
+priv fn insert_in_tx(name: str, keep: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        let n = tx.exec(sql"INSERT INTO t(name) VALUES ($name)")?
+        if !keep { fail sql.Error.NotFound }
+        n
+    })?
+}
+
+priv fn query_insert_in_tx() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> i64 { tx.scalar<i64>(sql"INSERT INTO t(name) VALUES ('e') RETURNING id")? })?
+}
+
+test "read-only lets reads through and refuses every way of writing" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        setup()?
+        provide { ReadOnly } {
+            assert count()? == 1
+            assert (try insert("a")) == .Err(.Usage)
+            assert (try sql.exec_script("DELETE FROM t")) == .Err(.Usage)
+            assert (try sql"INSERT INTO t(name) VALUES ('b') RETURNING id".returning_one<Made>()) is .Err(_)
+            // Sent as a query. SQLite runs it, so it has to be undone.
+            let _ = sql"INSERT INTO t(name) VALUES ('c') RETURNING id".scalar<i64>()?
+            assert count()? == 1
+            let _ = query_insert_in_tx()?
+            assert count()? == 1
+            assert (try insert_in_tx("d", true)) is .Err(_)
+            assert (try sql"COMMIT".scalar<i64>()) == .Err(.Usage)
+            assert count_in_tx()? == 1
+            assert count()? == 1
+        }
+    }
+}
+
+test "a sandbox keeps changes until it ends, whatever fails on the way" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        setup()?
+        let outer = sql.Db.begin(.Deferred)?
+        provide { Sandbox(outer) } {
+            assert insert("a")? == 1
+            assert (try insert("a")) == .Err(.UniqueViolation)
+            assert count()? == 2
+            assert insert_in_tx("b", true)? == 1
+            assert (try insert_in_tx("c", false)) == .Err(.NotFound)
+            assert count()? == 3
+            assert (try sql"COMMIT".exec()) == .Err(.Usage)
+            assert (try sql.exec_script("DELETE FROM t")) == .Err(.Usage)
+        }
+        sql.Db.rollback(outer)?
+        assert count()? == 1
+    }
+}
+
+test "statements that end a transaction are recognised" {
+    for s in ["COMMIT", " rollback", "-- note\nend", "/* a /* b */ */ Begin", ";commit", "START TRANSACTION"] { assert controls_transaction(s) }
+    for s in ["SELECT 'commit'", "", "/* commit", "endpoint", "--commit", "SAVEPOINT a"] { assert !controls_transaction(s) }
+}
+
+test "settings survive the trip through the command line" {
+    let s = Settings { socket: "/tmp/x", mode: .Sandbox, variable: "DATABASE_URL", timeout_seconds: 5 }
+    assert Settings.from_args(s.to_args()) == .Some(s)
+    assert Settings.from_args(["/tmp/x", "readonly", "V", "5"]) is .None
+}
+
+test "connection settings keep those the address has" {
+    let s = Settings { socket: "", mode: .ReadOnly, variable: "V", timeout_seconds: 5 }
+    assert connection_options("-c a=b", s) == "-c a=b -c default_transaction_read_only=on -c statement_timeout=5s"
+}

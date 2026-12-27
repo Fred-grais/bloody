@@ -28,9 +28,18 @@ services = ['shop.Mailer.Print']
 services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "shop@example.com")']
 ```
 
+For a database, name the environment variable that holds its address (`postgres://...` or `sqlite:PATH`):
+
+```toml
+[production]
+database = "DATABASE_URL"
+```
+
+Lines never see the address. Outside `development` the database is read-only, unless you add `--write`, or `--sandbox` to undo everything at the end.
+
 `bloody console --env production` picks the second list. Each service is written as it would be inside `provide { ... }`.
 
-**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It has none of the protections a production database needs yet, and takes one line at a time; see the [roadmap](docs/roadmap.md).
+**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It takes one line at a time, and Blood's own cryptography is unaudited, so think twice before using it on production ([safety](docs/safety.md)); see the [roadmap](docs/roadmap.md).
 
 ## Set up
 
