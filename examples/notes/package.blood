@@ -1,0 +1,13 @@
+/// A small project whose functions need a database, for trying the console's services on.
+Package {
+    name: "notes"
+    entry: "notes.main"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

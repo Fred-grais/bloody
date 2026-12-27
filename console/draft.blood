@@ -7,6 +7,9 @@ namespace bloody.console
 /// Where the generated file goes, relative to the package.
 pub const ENTRY_DIR: str = "bloody_entry"
 
+/// The line of the generated file that provides the environment's services.
+const SERVICES_LINE: u64 = 4
+
 /// The line of the generated file that holds the first line of input.
 const FIRST_LINE: u64 = 7
 
@@ -14,6 +17,8 @@ const FIRST_LINE: u64 = 7
 @derive(Eq, Show)
 pub struct Draft {
     pub code: str,
+    /// The environment's layers.
+    pub services: Vec<str> = [],
     /// Type to give the value, for literals that have none.
     pub guess: Option<str> = .None,
     /// Put `?` after the whole expression, when we can't tell which call in it fails.
@@ -31,11 +36,14 @@ pub fn Draft.source(d: Draft) -> str {
     let catches = d.failures.len() == 1 && d.show_failure
     let fails = if d.failures.is_empty() || catches { "" } else { " fails { ${std.text.join(d.failures, ", ")} }" }
     let opens = if catches { "try {" } else { "" }
+    // Nested in the host's `provide` so that a service's settings can read the environment, and in
+    // `try` so that a service failing to start is reported like any other failure.
+    let wires = if d.services.is_empty() { "{" } else { "provide { ${std.text.join(d.services, ", ")} } {" }
     let closes = if catches { "} catch { e => std.sys.Stdio.eprintln(\"failed: $$e\") }" } else { "" }
     let mark = if d.propagate { "?" } else { "" }
     let target = match d.guess { .Some(t) => "v: $t", .None => if d.unprintable is .Some(_) { "_" } else { "v" } }
     let shown = match d.unprintable { .Some(t) => "($t, which has no Show)", .None => "$$v" }
-    "namespace bloody_entry\n\npub fn main()$fails { provide { std.sys.Host } {\n$opens\nlet $target =\n(\n${d.code}\n)$mark\nlet _ = try std.sys.Stdio.write_out(\"=> $shown\\n\")\n$closes\n} }\n"
+    "namespace bloody_entry\n\npub fn main()$fails { provide { std.sys.Host } {\n$opens $wires\nlet $target =\n(\n${d.code}\n)$mark\nlet _ = try std.sys.Stdio.write_out(\"=> $shown\\n\")\n} $closes\n} }\n"
 }
 
 /// A draft that answers the first of `diagnostics`, or `.None` if only the user can fix it.
@@ -43,6 +51,10 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
     if diagnostics.is_empty() { return .None }
     let said = diagnostics[0].clone()
     let next = d.clone()
+    // Changing the input can't repair a service; only a failure to start it can be declared.
+    if entry_line(said) == SERVICES_LINE && !d.services.is_empty() && (diagnostic_code(said) != "unhandled_failure" || said.contains(" raises ")) {
+        return .None
+    }
     match diagnostic_code(said) {
         "unbound_name" => {
             let .Some(full) = suggested_name(said, package) else { return .None }
@@ -236,9 +248,25 @@ priv fn has_decimal_point(code: str) -> bool {
 
 priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 
+/// The line of the generated file a diagnostic points at, or 0 if it points elsewhere.
+priv fn entry_line(said: str) -> u64 {
+    let first = before(said, "\n") ?? said.clone()
+    let rest = after(first, "$ENTRY_DIR/entry.blood:") ?? ""
+    std.num.parse_u64(before(rest, ":") ?? "") ?? 0
+}
+
 /// `said` for a person: the message, then the input with a caret under the problem. An error in
 /// the project's own files is shown as the compiler wrote it.
 pub fn explain(said: str, d: Draft) -> str {
+    if said.contains("unsupported construct: layer_step") {
+        return "error: a layer in $ENVIRONMENT_FILE calls a service that can fail directly in a `let`, which Blood can't compile yet. Move that call into a function"
+    }
+    if after(said, "this call needs `") is .Some(rest) {
+        let service = before(rest, "`") ?? ""
+        if !service.starts_with("std.") {
+            return "error: nothing provides `$service`. List a layer for it under `services` in $ENVIRONMENT_FILE"
+        }
+    }
     let first = before(said, "\n") ?? said.clone()
     if !first.contains("$ENTRY_DIR/entry.blood:") { return said.clone() }
     let message = before(first, " (bloody_entry") ?? first.clone()
@@ -247,7 +275,8 @@ pub fn explain(said: str, d: Draft) -> str {
     message = after(message, ": ") ?? message
     // The compiler names the generated line it ran into.
     message = message.replace(" before `let`)", ")")
-    let out = "error: $message"
+    let source = if entry_line(said) == SERVICES_LINE && !d.services.is_empty() { "$ENVIRONMENT_FILE: " } else { "" }
+    let out = "error: $source$message"
     if position(said) is .Some(at) {
         let lines = d.code.lines()
         if at.line < lines.len() {

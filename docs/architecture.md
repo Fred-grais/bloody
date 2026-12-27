@@ -1,6 +1,6 @@
 # Architecture
 
-The prompt (`console/`) and the database bridge (`bridge/`) are built but not yet joined; the rest is not built. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
+The prompt with its environments (`console/`) and the database bridge (`bridge/`) are built but not yet joined; the rest is not built. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
 
 ## The problem
 
@@ -12,7 +12,8 @@ Blood is compiled ahead of time and has no `eval`. A console therefore has to co
 |---|---|
 | Compile and run a changed entry that calls the project's own functions (`blood run --dev`) | about 0.4 s |
 | Same, using only the `sql` interface package | about 0.23 s |
-| Same, with the SQLite engine (`sql.sqlite`) linked in | about 9.3 s |
+| Same, with the SQLite engine (`sql.sqlite`) linked in | 1.1 to 1.4 s, after a first compile of 12 to 16 s. It was once 9 s every time (ADR 0002) |
+| Same, with the PostgreSQL driver or an HTTP client linked in | about 0.5 s, after a first compile of about 5 s |
 | Same, querying SQLite in another process through the bridge (`tools/time-entry.sh`) | about 0.3 s |
 | Build a small hot-load image (`blood build --dev --emit dylib`) | about 0.3 s |
 | Pass a struct holding a `Vec<str>` from one hot-loaded image to a second, separately built one via `std.hot` | works |
@@ -20,7 +21,7 @@ Blood is compiled ahead of time and has no `eval`. A console therefore has to co
 
 Two consequences:
 
-1. Entries are fast enough to compile one by one, but only if they don't contain a database driver.
+1. Entries are fast enough to compile one by one, even with a project's services in them. SQLite is the slowest we know of.
 2. State can outlive an entry, but a trap kills the process that holds it.
 
 ## The prompt
@@ -28,13 +29,14 @@ Two consequences:
 | File | Role |
 |---|---|
 | `console/project.blood` | Finds the package, and its workspace |
+| `console/environment.blood` | Reads the services of the chosen environment from `console.toml` |
 | `console/mirror.blood` | Keeps a private copy of the project in `~/.cache/bloody` |
 | `console/draft.blood` | Turns a line into a program and revises it when the compiler refuses. Pure functions |
 | `console/repl.blood` | The loop: sync, compile, revise, run |
 
 For each line:
 
-1. Copy changed files to the mirror, so edits apply at once and nothing is written to the project. Hidden files such as `.env` are never copied. Blood refuses symbolic links, so it has to be a copy.
+1. Copy changed files to the mirror, so edits apply at once and nothing is written to the project. Only files the compiler reads are copied, so databases and `.env` files stay where they are. Blood refuses symbolic links, so it has to be a copy.
 2. Generate `bloody_entry/entry.blood` in the mirrored package and build it.
 3. If the compiler refuses, change the draft to answer its first message and build again: qualify a bare name, declare failure types and add `?`, give bare literals a type, or give up on printing a type without `Show`.
 4. Run the program once, in the project's own folder.
@@ -46,6 +48,24 @@ A bare name is qualified only when the compiler suggests exactly `package.name`.
 The revisions read the compiler's messages, whose wording can change in any release. `tools/test-console.sh` covers each one; run it after an upgrade.
 
 An entry is part of the project's package, so the package's `caps` apply to it.
+
+## Environments
+
+`console.toml` sits next to `package.blood`:
+
+```toml
+[development]
+services = ['shop.Mailer.Print', 'sql.sqlite.Open("dev.db", .{})']
+
+[production]
+services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
+```
+
+- `development` is used unless `--env NAME` is given. An unknown name is an error, never a fallback.
+- Each string is a Blood layer, placed as written in the entry's `provide`. `std.sys.Host` is always there, so a layer's arguments can read environment variables.
+- The file is read again for every line. Services start for every line too, so only what they store outside the process survives (ADR 0002).
+- Never write a secret in it. The text ends up in the generated source.
+- A layer whose own `let` calls a failing service operation directly, such as `let t = std.sys.Fs.read_text(path)?`, doesn't compile in Blood 0.0.25 (`layer_step`). Move the call into a function.
 
 ## Proposed shape
 
@@ -88,7 +108,7 @@ Changing the type of stored state makes `std.hot` trap. Compare the `--state-typ
 ## Unproven, in order of risk
 
 1. Finding the type of `x` in `let x = expr` so it can be re-declared.
-2. Which of the project's own services a console should provide, and how a project declares them.
+2. Running entries through the bridge from an environment, so that a production database is never opened by the entry itself.
 
 ## Production
 

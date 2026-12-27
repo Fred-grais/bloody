@@ -7,6 +7,7 @@ const MAX_DRAFTS: u64 = 16
 const HELP: str = """
 Type any Blood expression. Public functions of the project are in reach, with or without the
 package name: total(1, 2) or shop.total(1, 2). Edits to the project apply to the next line.
+Services come from console.toml and start afresh for each line.
   help   show this
   exit   leave (so does Ctrl-D)
 """
@@ -14,6 +15,8 @@ package name: total(1, 2) or shop.total(1, 2). Edits to the project apply to the
 /// An open console on one project.
 priv struct Session {
     project: Project,
+    /// The environment asked for on the command line.
+    wanted: Option<str>,
     mirror: Mirror,
     /// Folder of the copied package.
     package_dir: str,
@@ -22,23 +25,33 @@ priv struct Session {
 }
 
 /// Run a console on `project` until the input ends. `cache` is a folder only the user can read.
-pub fn run(project: Project, cache: str) needs {
+pub fn run(project: Project, environment: Option<str>, cache: str) needs {
     std.sys.Fs, std.sys.Process, std.sys.Stdio
-} fails { TooManyConsoles, std.sys.IoError, std.Malformed, std.io.TooLong } {
+} fails { EnvironmentError, TooManyConsoles, std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let started = load_environment(project.dir, environment)?
     let Slot { dir: slot, lock } = claim_slot(project, cache)?
     defer std.sys.Fs.close_quiet(move lock)
     let copy = std.path.join(slot, "src")
     let s = Session {
         project: project.clone(),
+        wanted: environment.clone(),
         mirror: Mirror.new(project.root, copy),
         package_dir: std.path.join(copy, project.member),
         binary: std.path.join(slot, "entry"),
     }
     let interactive = std.sys.Stdio.is_tty(0)
-    if interactive { std.sys.Stdio.write_out("bloody console on ${project.name}. Type help for help.\n")? }
+    let prompt = match started.name { .Some(name) => "${project.name} ($name)> ", .None => "${project.name}> " }
+    if interactive {
+        std.sys.Stdio.write_out("bloody console on ${project.name}. Type help for help.\n")?
+        if !started.services.is_empty() {
+            // The first compile of large packages takes seconds; later ones reuse it.
+            std.sys.Stdio.write_out("Preparing services...\n")?
+            let _ = build_line(mut s, "()")?
+        }
+    }
     let input = std.io.StdinLineReader.new(std.io.Options {})
     loop {
-        if interactive { std.sys.Stdio.write_out("${project.name}> ")? }
+        if interactive { std.sys.Stdio.write_out(prompt)? }
         let .Some(line) = input.next_line()? else {
             if interactive { std.sys.Stdio.write_out("\n")? }
             return
@@ -77,19 +90,34 @@ priv fn evaluate(mut s: Session, code: str) needs { std.sys.Fs, std.sys.Process,
         std.sys.Stdio.eprintln("error: the console can't keep variables yet. Use a block: { let x = 1u64; x + 1 }")
         return
     }
+    if build_line(mut s, code)? { launch(s)? }
+}
+
+/// Compile `code`, or say why it can't be. Runs nothing.
+priv fn build_line(mut s: Session, code: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let environment = try { load_environment(s.project.dir, s.wanted)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("error: ${e.explain()}")
+            return false
+        }
+    }
     let _ = s.mirror.sync()?
-    let draft = Draft { code: code.clone() }
+    let draft = Draft { code: code.clone(), services: environment.services }
     // What the compiler said before we guessed a type. If the guess doesn't help, that is the
     // message that makes sense to the user.
     let unguessed: Option<str> = .None
     for _ in 0..MAX_DRAFTS {
         match compile(s, draft)? {
-            .Built => return launch(s)?
-            .Broken(why) => return std.sys.Stdio.eprintln("error: $why")
+            .Built => return true
+            .Broken(why) => {
+                std.sys.Stdio.eprintln("error: $why")
+                return false
+            }
             .Refused(diagnostics) => {
                 let .Some(next) = draft.revise(diagnostics, s.project.name) else {
                     let said = unguessed ?? diagnostics[0].clone()
-                    return std.sys.Stdio.eprintln(explain(said, draft))
+                    std.sys.Stdio.eprintln(explain(said, draft))
+                    return false
                 }
                 if next.guess != draft.guess { unguessed = .Some(diagnostics[0].clone()) }
                 draft = next
@@ -97,6 +125,7 @@ priv fn evaluate(mut s: Session, code: str) needs { std.sys.Fs, std.sys.Process,
         }
     }
     std.sys.Stdio.eprintln("error: gave up after $MAX_DRAFTS tries at compiling this line")
+    false
 }
 
 priv enum Compiled {

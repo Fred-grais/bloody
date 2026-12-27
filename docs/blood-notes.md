@@ -13,6 +13,9 @@ Surprises met in this project that the official guide doesn't make obvious. Chec
 - **Only a function named `main`, or a `test`, may provide `std.sys.Host`**, whatever `blood build ENTRY` is given.
 - **A checkout can't contain symbolic links** to manifests. Copy instead.
 - **`catch { e => ... }` can only print `e` when one error type is possible.** With several, name each.
+- **A layer's `let` can't call a failing service operation directly** (`unsupported construct: layer_step`). Calling a function that does the same works.
+- **A `bundle` can only list layers without arguments.**
+- **Two builds of the same source cancel each other**: the older one stops with `source was superseded by a newer owner`. Build once and share the binary.
 
 ## Upgrading the toolchain
 

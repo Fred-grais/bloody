@@ -1,6 +1,6 @@
 # Safety
 
-The console runs arbitrary code against real databases, so mistakes are expensive. These are requirements for the design. None is implemented yet.
+The console runs arbitrary code against real databases, so mistakes are expensive. These are requirements for the design. None is implemented yet. `--env production` only picks another list of services from `console.toml`: it has no read-only mode, no confirmation and no audit, and the entry opens the database itself.
 
 ## Blood itself is a risk
 

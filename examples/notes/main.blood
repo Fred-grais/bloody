@@ -1,0 +1,20 @@
+namespace notes
+
+pub fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+}
+
+pub fn add(body: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO notes (body) VALUES ($body)".exec()?
+}
+
+pub fn count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM notes".scalar<i64>()?
+}
+
+pub fn main() fails { sql.Error, std.sys.IoError } {
+    provide { std.sys.Host, sql.sqlite.Open("notes.db", .{}) } {
+        setup()?
+        std.sys.Stdio.write_out("${count()?} notes\n")?
+    }
+}

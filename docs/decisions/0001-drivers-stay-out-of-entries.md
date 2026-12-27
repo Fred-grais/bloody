@@ -1,6 +1,6 @@
 # 0001: Database drivers stay out of compiled entries
 
-- Status: accepted
+- Status: superseded by [0002](0002-services-are-compiled-into-entries.md). The measurement below doesn't hold in general
 - Date: 2026-12-27
 - Measured on: Blood 0.0.25, Linux arm64, 10 cores, `--dev` builds
 

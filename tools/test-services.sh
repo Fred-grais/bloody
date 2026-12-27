@@ -1,0 +1,38 @@
+#!/bin/sh
+# A console on a project whose functions need a database, using a disposable SQLite file.
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/notes"
+cp examples/notes/*.blood examples/notes/*.lock examples/notes/console.toml "$work/notes"
+# tools/check.sh passes a binary it has built: Blood cancels a build when a second one of the same
+# source starts.
+bloody=${BLOODY:-"$work/bloody"}
+[ -n "${BLOODY:-}" ] || blood build --dev bloody.main -o "$bloody" > /dev/null
+
+export XDG_CACHE_HOME="$work/cache"
+# Keep the compiler's own cache: compiling SQLite from nothing takes over 10 s.
+export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$HOME/.cache/blood}"
+"$bloody" console "$work/notes" > "$work/got" 2>&1 <<'IN'
+setup()
+add("milk")
+add("eggs")
+count()
+sql"SELECT body FROM notes WHERE id = 1".scalar<str>()
+IN
+cat > "$work/want" <<'OUT'
+=> ()
+=> 1
+=> 1
+=> 2
+=> milk
+OUT
+diff -u "$work/want" "$work/got"
+
+if find "$work/cache" -name '*.db' | grep -q .; then echo "test-services: the database was copied" >&2; exit 1; fi
+
+# A service that can't start is reported, and the line doesn't run.
+echo 'count()' | "$bloody" console "$work/notes" --env unreachable > "$work/got" 2>&1
+grep -q '^failed: ' "$work/got" || { echo "test-services: startup failure not reported" >&2; cat "$work/got" >&2; exit 1; }
+echo "ok: services session"

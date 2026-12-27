@@ -1,0 +1,32 @@
+namespace bloody.console
+
+const TWO: str = "[development]\nservices = ['s.Log']\n[production]\nservices = ['s.Real(\"a\")', 's.Other']\n"
+
+priv fn problem(text: str, wanted: Option<str>) -> str {
+    try { parse_environment(text, wanted)?; "none" } catch { e => e.explain() }
+}
+
+test "development is the default and others are asked for by name" {
+    assert parse_environment(TWO, .None)? == Environment { name: .Some("development"), services: ["s.Log"] }
+    assert parse_environment(TWO, .Some("production"))? == Environment { name: .Some("production"), services: ["s.Real(\"a\")", "s.Other"] }
+}
+
+test "an unknown environment never falls back to another" {
+    assert problem(TWO, .Some("prod")) == "console.toml has no [prod]. It has: development, production"
+}
+
+test "mistakes in the file are reported" {
+    assert problem("[development]\nservice = []", .None).contains("unknown setting `service`")
+    assert problem("[development]\nservices = 's.Log'", .None).contains("must be a list")
+    assert problem("[development]\nservices = [1]", .None).contains("only hold strings")
+    assert problem("[development", .None).contains("line 1")
+}
+
+test "a project without the file has no services, and no environments to ask for" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        assert load_environment("/p", .None)? == Environment {}
+        let asked = try { load_environment("/p", .Some("production"))?; "loaded" } catch { e => e.explain() }
+        assert asked.contains("has no console.toml")
+    }
+}

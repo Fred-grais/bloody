@@ -1,0 +1,9 @@
+# Which services `bloody console` provides, per environment. Each one is a Blood layer,
+# written as it would be inside `provide { ... }`.
+
+[development]
+services = ['shop.Mailer.Print']
+
+# Used with `--env production`. Keep secrets out of this file: read them from the environment.
+[production]
+services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "shop@example.com")']

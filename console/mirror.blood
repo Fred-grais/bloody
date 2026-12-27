@@ -18,13 +18,23 @@ pub fn Mirror.new(from: str, to: str) -> Mirror {
 
 /// Copy what changed since last time and delete what is gone. Returns how many files changed.
 ///
-/// Hidden files and folders are left out. That keeps `.env` files out of the copy as well as `.git`.
+/// Only files the compiler reads are copied, and nothing hidden. A project folder also holds
+/// databases, dumps and keys, which must not be duplicated.
 pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let found: Map<str, Stamp> = Map.new()
     std.sys.Fs.make_dir_all(m.to)?
     let changed = copy_dir(m, "", mut found)? + prune(m, "", found)?
     m.seen = found
     changed
+}
+
+const COMPILED: [str; 12] = [".blood", ".lock", ".c", ".h", ".inc", ".cc", ".cpp", ".hpp", ".m", ".mm", ".s", ".a"]
+
+priv fn is_compiled(name: str) -> bool {
+    for ending in COMPILED {
+        if name.ends_with(ending) { return true }
+    }
+    false
 }
 
 priv fn is_skipped(name: str) -> bool {
@@ -42,6 +52,7 @@ priv fn copy_dir(m: Mirror, rel: str, mut found: Map<str, Stamp>) -> u64 needs {
                 changed += copy_dir(m, path, mut found)?
             }
             .File => {
+                if !is_compiled(e.name) { continue }
                 let src = std.path.join(m.from, path)
                 let st = std.sys.Fs.stat(src)?
                 let stamp = Stamp { len: st.len, modified: st.modified, inode: st.inode }

@@ -4,13 +4,27 @@ An interactive console for [Blood](https://blood-lang.org) projects, in the spir
 
 ```text
 $ blood run -- console examples/shop
-shop> total(pen(), 2)
+shop (development)> total(pen(), 2)
 => 500
-shop> reserve(9)
+shop (development)> reserve(9)
 failed: OutOfStock { wanted: 9 }
+shop (development)> welcome("ada")
+=> not sent to ada: Welcome!
 ```
 
-**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It can't keep variables or provide your project's services (such as a database) yet; see the [roadmap](docs/roadmap.md).
+Functions that need services, such as a mailer or a database, get them from a `console.toml` next to `package.blood`:
+
+```toml
+[development]
+services = ['shop.Mailer.Print']
+
+[production]
+services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "shop@example.com")']
+```
+
+`bloody console --env production` picks the second list. Each service is written as it would be inside `provide { ... }`.
+
+**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It can't keep variables between lines yet, and has none of the protections a production database needs; see the [roadmap](docs/roadmap.md).
 
 ## Set up
 

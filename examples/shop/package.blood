@@ -2,5 +2,5 @@
 Package {
     name: "shop"
     entry: "shop.main"
-    caps: [.Fs, .Stdio]
+    caps: [.Env, .Fs, .Stdio]
 }

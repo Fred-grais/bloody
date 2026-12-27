@@ -1,0 +1,79 @@
+/// `console.toml`: which services a project gives its console, per environment.
+///
+/// ```toml
+/// [development]
+/// services = ['shop.Mailer.Log', 'sql.sqlite.Open("dev.db", .{})']
+/// ```
+///
+/// Each service is a Blood layer, written as it would be inside `provide { ... }`.
+namespace bloody.console
+
+pub const ENVIRONMENT_FILE: str = "console.toml"
+
+const DEFAULT_ENVIRONMENT: str = "development"
+
+@derive(Eq, Show)
+pub struct Environment {
+    /// `.None` when the project has no `console.toml`.
+    pub name: Option<str> = .None,
+    pub services: Vec<str> = [],
+}
+
+@derive(Eq, Show)
+pub enum EnvironmentError {
+    /// An environment was asked for, but there is no `console.toml`.
+    NoFile,
+    Unknown { name: str, known: Vec<str> },
+    Invalid { why: str },
+}
+
+pub fn EnvironmentError.explain(e: EnvironmentError) -> str {
+    match e {
+        .NoFile => "this project has no $ENVIRONMENT_FILE, so it has no environments"
+        .Unknown { name, known } => "$ENVIRONMENT_FILE has no [$name]. It has: ${std.text.join(known, ", ")}"
+        .Invalid { why } => "$ENVIRONMENT_FILE: $why"
+    }
+}
+
+/// The environment called `wanted`, or `development`, of the package in `dir`.
+pub fn load_environment(dir: str, wanted: Option<str>) -> Environment needs { std.sys.Fs } fails { EnvironmentError } {
+    let path = std.path.join(dir, ENVIRONMENT_FILE)
+    let text = try {
+        if std.sys.Fs.exists(path)? { Option<str>.Some(std.sys.Fs.read_text(path)?) } else { Option<str>.None }
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail .Invalid { why: "can't be read as text" }
+    }
+    match text {
+        .Some(t) => parse_environment(t, wanted)?
+        .None => if wanted is .Some(_) { fail .NoFile } else { Environment {} }
+    }
+}
+
+pub fn parse_environment(text: str, wanted: Option<str>) -> Environment fails { EnvironmentError } {
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => fail .Invalid { why: "line $line: $msg" }
+    }
+    let name = match wanted { .Some(w) => w.clone(), .None => DEFAULT_ENVIRONMENT.clone() }
+    let .Some(table) = doc.get_table(name) else { fail .Unknown { name, known: keys(doc) } }
+    // A misspelled key would otherwise leave the console quietly missing something.
+    for key in keys(table) {
+        if key != "services" { fail .Invalid { why: "[$name] has an unknown setting `$key`" } }
+    }
+    let services: Vec<str> = []
+    if table.get("services") is .Some(value) {
+        let .Array { items } = value else { fail .Invalid { why: "`services` in [$name] must be a list" } }
+        for item in items {
+            let .Str { v } = item else { fail .Invalid { why: "`services` in [$name] must only hold strings" } }
+            services.push(v.clone())
+        }
+    }
+    Environment { name: .Some(name), services }
+}
+
+priv fn keys(v: toml.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Table { entries } {
+        for e in entries { out.push(e.key.clone()) }
+    }
+    out
+}

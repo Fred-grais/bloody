@@ -1,0 +1,5 @@
+[development]
+services = ['sql.sqlite.Open("notes.db", .{})']
+
+[unreachable]
+services = ['sql.sqlite.Open("missing/notes.db", .{})']

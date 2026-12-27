@@ -5,13 +5,16 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r examples/shop "$work/shop"
-blood build --dev bloody.main -o "$work/bloody" > /dev/null
+# tools/check.sh passes a binary it has built: Blood cancels a build when a second one of the same
+# source starts.
+bloody=${BLOODY:-"$work/bloody"}
+[ -n "${BLOODY:-}" ] || blood build --dev bloody.main -o "$bloody" > /dev/null
 
 export XDG_CACHE_HOME="$work/cache"
 # The compiler's own cache stays where it was, so runs after the first are fast.
-export BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}"
+export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$HOME/.cache/blood}"
 
-"$work/bloody" console "$work/shop" > "$work/got" 2>&1 <<'IN'
+"$bloody" console "$work/shop" > "$work/got" 2>&1 <<'IN'
 shop.total(shop.pen(), 2)
 total(pen(), 3)
 pen()
@@ -34,6 +37,7 @@ total(pen(), reserve(1) + reserve(2)) + 1
 order(3) + 25
 total(pen(), 1
 total(pen(), std.u64.MAX)
+welcome("ada")
 let x = 1
 exit
 1 + 1
@@ -43,10 +47,16 @@ sed '/^backtrace:/d; /^  #/d' "$work/got" > "$work/clean"
 diff -u tools/test-console.expected "$work/clean"
 [ "$(cat "$work/shop/visits.txt")" = "visit
 visit" ] || { echo "test-console: an entry didn't run exactly once" >&2; exit 1; }
-[ "$(ls -A "$work/shop" | tr '\n' ' ')" = "main.blood package.blood visits.txt " ] || { echo "test-console: the project folder was changed" >&2; exit 1; }
+[ "$(ls -A "$work/shop" | tr '\n' ' ')" = "console.toml main.blood package.blood visits.txt " ] || { echo "test-console: the project folder was changed" >&2; exit 1; }
 
 # An edit made while the console is open applies to the next line.
 { echo 'pen()'; sleep 2; sed -i.bak 's/"pen"/"quill"/' "$work/shop/main.blood"; rm "$work/shop/main.blood.bak"; echo 'pen()'; } |
-  "$work/bloody" console "$work/shop" > "$work/edit" 2>&1
+  "$bloody" console "$work/shop" > "$work/edit" 2>&1
 grep -q 'quill' "$work/edit" || { echo "test-console: an edit was not picked up" >&2; cat "$work/edit" >&2; exit 1; }
+# The same line, with another environment's services.
+echo 'welcome("ada")' | MAIL_FROM=me@example.com "$bloody" console "$work/shop" --env production > "$work/env" 2>&1
+[ "$(cat "$work/env")" = "=> sent from me@example.com to ada: Welcome!" ] || { echo "test-console: wrong services" >&2; cat "$work/env" >&2; exit 1; }
+if echo 'log_visit("visits.txt")' | "$bloody" console "$work/shop" --env prod > "$work/env" 2>&1; then
+  echo "test-console: an unknown environment was accepted" >&2; exit 1
+fi
 echo "ok: console session"

@@ -22,4 +22,5 @@ error: totl is not bound; did you mean shop.total?
 => 25
 error: unclosed delimiter (missing `)`)
 blood trap: integer_overflow in shop:shop.total at main.blood:21
+=> not sent to ada: Welcome!
 error: the console can't keep variables yet. Use a block: { let x = 1u64; x + 1 }

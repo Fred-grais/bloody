@@ -40,6 +40,18 @@ pub fn log_visit(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError 
     std.sys.Fs.size(fd)?
 }
 
+pub service Mailer { fn send(to: str, body: str) -> str }
+
+pub layer Mailer.Print: Mailer {
+    fn send(to: str, body: str) -> str { "not sent to $to: $body" }
+}
+
+pub layer Mailer.From(sender: str): Mailer {
+    fn send(to: str, body: str) -> str { "sent from $sender to $to: $body" }
+}
+
+pub fn welcome(to: str) -> str needs { Mailer } { Mailer.send(to, "Welcome!") }
+
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("A pen costs ${pen().cents} cents\n")?
 }
