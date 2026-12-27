@@ -38,6 +38,8 @@ Two consequences:
 | `console/complete.blood` | Tells code from text and comments, and whether an entry needs another line |
 | `console/script.blood` | Reads the file for `bloody run` |
 | `console/history.blood` | Earlier entries, on disk |
+| `console/completion.blood` | What Tab can offer, given the names there are. No I/O |
+| `console/symbols.blood` | Asks the compiler for those names, and keeps them until the project changes |
 
 For each line:
 
@@ -89,6 +91,10 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 - The generated code takes each variable out of its `std.hot` box, runs the line, and puts it back only if the line succeeded.
 - A variable must be `std.Storable`. A value borrowed from another variable is cloned.
 - The keeper starts with the first variable and exits when the console's end of the socket closes, even if the console is killed. The socket's folder in `/tmp` is private and is removed as soon as they have connected.
+
+## Completion
+
+Names come from `blood --json map --sig 'ROOT.*'`, one package at a time, when Tab first needs it: about 0.5 s for a small project or for `std` (measured on 0.0.25), then from memory. A struct's fields come from `blood --json show`. Nothing the user typed is compiled or run, so Tab has no side effects. Types are known only for variables and for what a function says it returns.
 
 ## Scripts
 

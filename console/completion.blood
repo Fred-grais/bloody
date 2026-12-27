@@ -1,0 +1,304 @@
+/// Tab: what could be typed next. Only text goes in and out; `symbols.blood` asks the compiler.
+namespace bloody.console
+
+/// A name the compiler knows, with its declaration.
+@derive(Eq, Show)
+pub struct Symbol {
+    pub name: str,
+    pub kind: str,
+    pub sig: str,
+}
+
+/// What is being typed.
+@derive(Eq, Show)
+pub enum Target {
+    /// A path such as `tot` or `std.text.fi`, from `start` on.
+    Path { path: str, start: u64 },
+    /// `prefix`, from `start` on, after `variable.`
+    OfVariable { variable: str, prefix: str, start: u64 },
+    /// `prefix`, from `start` on, after a call of `function`.
+    OfResult { function: str, prefix: str, start: u64 },
+    /// The arguments of `function`, of which there are none yet.
+    Arguments { function: str },
+    /// Text, a comment, or nothing we can help with.
+    Nothing,
+}
+
+@derive(Eq, Show)
+pub struct Choice {
+    /// Replaces what was typed from the target's `start` on.
+    pub text: str,
+    /// Its declaration, for the list.
+    pub shown: str,
+}
+
+/// What `before`, the entry up to the cursor, ends with.
+pub fn target_of(before: str, variables: Vec<Variable>) -> Target {
+    // Would the next character be code?
+    let is_code = scan("${before}x").is_code
+    if !is_code[before.len()] { return .Nothing }
+    let start = before.len()
+    while start > 0 && is_code[start - 1] && is_path_byte(before.byte(start - 1)) { start -= 1 }
+    let path = before[start..before.len()].clone()
+    if path.is_empty() {
+        if start == 0 || before.byte(start - 1) != '(' { return .Nothing }
+        let function = path_before(before, start - 1)
+        return if function.is_empty() { .Nothing } else { .Arguments { function } }
+    }
+    if path.starts_with(".") {
+        if start == 0 || before.byte(start - 1) != ')' || !is_code[start - 1] { return .Nothing }
+        let prefix = path[1..path.len()].clone()
+        let function = path_before(before, opening(before, is_code, start - 1))
+        if prefix.contains(".") || function.is_empty() { return .Nothing }
+        return .OfResult { function, prefix, start: start + 1 }
+    }
+    let parts = path.split(".")
+    if parts.len() == 2 {
+        for v in variables {
+            if v.name == parts[0] { return .OfVariable { variable: v.name.clone(), prefix: parts[1].clone(), start: start + parts[0].len() + 1 } }
+        }
+    }
+    .Path { path, start }
+}
+
+priv fn is_path_byte(b: u8) -> bool { is_word(b) || b == '.' }
+
+/// The path that ends at `end`.
+priv fn path_before(code: str, end: u64) -> str {
+    let start = end
+    while start > 0 && is_path_byte(code.byte(start - 1)) { start -= 1 }
+    code[start..end].clone()
+}
+
+/// Where the parenthesis closed at `close` was opened, or 0.
+priv fn opening(code: str, is_code: Vec<bool>, close: u64) -> u64 {
+    let depth: u64 = 0
+    let i = close + 1
+    while i > 0 {
+        i -= 1
+        if !is_code[i] { continue }
+        if code.byte(i) == ')' { depth += 1 }
+        if code.byte(i) == '(' {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    0
+}
+
+/// Ways to go on with `path`. `package` can be left out of names, and `roots` are the packages in
+/// reach.
+pub fn complete_path(path: str, package: str, roots: Vec<str>, variables: Vec<Variable>, symbols: Vec<Symbol>) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if !path.contains(".") {
+        for v in variables {
+            if v.name.starts_with(path) { add(mut out, Choice { text: v.name.clone(), shown: "${v.name}: ${v.ty}" }) }
+        }
+        for root in roots {
+            if root.starts_with(path) { add(mut out, Choice { text: "$root.", shown: "$root." }) }
+        }
+    }
+    for s in symbols {
+        if s.name.starts_with(path) && path.contains(".") {
+            add(mut out, step(s, path, 0))
+        } else if s.name.starts_with("$package.$path") {
+            add(mut out, step(s, "$package.$path", package.len() + 1))
+        }
+    }
+    out
+}
+
+/// The next part of `s` after `typed`, leaving out the first `skipped` bytes: in `std.text.find`,
+/// what follows `std.t` is `std.text.`
+priv fn step(s: Symbol, typed: str, skipped: u64) -> Choice {
+    let end = typed.len()
+    while end < s.name.len() && s.name.byte(end) != '.' { end += 1 }
+    if end < s.name.len() {
+        let text = "${s.name[skipped..end]}."
+        return Choice { text: text.clone(), shown: text }
+    }
+    Choice { text: "${s.name[skipped..end]}${call_mark(s)}", shown: s.sig.clone() }
+}
+
+/// What a call of `s` starts with.
+priv fn call_mark(s: Symbol) -> str { if s.kind != "fn" { "" } else if s.sig.contains("()") && parameters(s.sig).is_empty() { "()" } else { "(" } }
+
+priv fn add(mut out: Vec<Choice>, move choice: Choice) {
+    for c in out {
+        if c.text == choice.text { return }
+    }
+    out.push(choice)
+}
+
+/// Fields and methods, starting with `prefix`, of a value of the type `ty`.
+pub fn complete_member(prefix: str, ty: str, fields: Vec<Symbol>, symbols: Vec<Symbol>) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for f in fields {
+        if f.name.starts_with(prefix) { add(mut out, Choice { text: f.name.clone(), shown: f.sig.clone() }) }
+    }
+    let home = "${methods_home(ty)}."
+    for s in symbols {
+        if s.kind != "fn" || !s.name.starts_with("$home$prefix") { continue }
+        let name = s.name[home.len()..s.name.len()].clone()
+        let given = parameters(s.sig)
+        // `Type.new(...)` isn't a method.
+        if name.contains(".") || !takes(given, ty) { continue }
+        add(mut out, Choice { text: if given.contains(",") { "$name(" } else { "$name()" }, shown: s.sig.clone() })
+    }
+    out
+}
+
+/// Whether the first of these parameters is of type `ty`.
+priv fn takes(given: str, ty: str) -> bool {
+    let first = before(given, ",") ?? given
+    let of = (after(first, ": ") ?? "").trim().replace("view ", "")
+    last_part(base_type(of)) == last_part(base_type(ty))
+}
+
+/// The parameters in a declaration.
+priv fn parameters(sig: str) -> str {
+    let open = sig.find("(") ?? sig.len()
+    if open == sig.len() { return "" }
+    let depth: u64 = 0
+    for i in open..sig.len() {
+        if sig.byte(i) == '(' { depth += 1 }
+        if sig.byte(i) == ')' {
+            depth -= 1
+            if depth == 0 { return sig[open + 1..i].clone() }
+        }
+    }
+    ""
+}
+
+/// What a declaration says it returns.
+pub fn result_type(sig: str) -> str {
+    let given = parameters(sig)
+    let rest = after(sig, "($given)") ?? ""
+    let ty = after(rest, "-> ") ?? ""
+    if !rest.trim().starts_with("->") { return "" }
+    for end in [" from ", " needs ", " fails ", " requires ", " ensures ", " = "] { ty = before(ty, end) ?? ty }
+    ty.trim().clone()
+}
+
+/// `Vec` for `Vec<u64>`.
+pub fn base_type(ty: str) -> str { before(ty, "<") ?? ty.clone() }
+
+priv fn last_part(path: str) -> str {
+    let parts = path.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+/// The path that a type's methods are declared under.
+pub fn methods_home(ty: str) -> str {
+    match base_type(ty) {
+        "str" => "std.text"
+        "Vec" => "std.Vec"
+        "Option" => "std.Option"
+        base => base
+    }
+}
+
+/// The full name of the type written `ty` in the declaration of `function`.
+pub fn resolve_type(ty: str, function: str, symbols: Vec<Symbol>) -> str {
+    let base = base_type(ty)
+    if base.contains(".") { return ty.clone() }
+    let scope = function.clone()
+    while scope.contains(".") {
+        scope = scope[0..scope.len() - last_part(scope).len() - 1].clone()
+        for s in symbols {
+            if s.name == "$scope.$base" { return s.name.clone() }
+        }
+    }
+    ty.clone()
+}
+
+/// The function that `path` means, with or without the package's name.
+pub fn find_function(path: str, package: str, symbols: Vec<Symbol>) -> Option<Symbol> {
+    for s in symbols {
+        if s.kind == "fn" && (s.name == path || s.name == "$package.$path") { return .Some(s.clone()) }
+    }
+    .None
+}
+
+/// The public fields in the source of a struct.
+pub fn fields_of(source: str) -> Vec<Symbol> {
+    let out: Vec<Symbol> = []
+    for line in source.lines() {
+        // One per line, or all on the first: `pub struct P { pub x: u64, pub y: u64 }`
+        let rest = after(line, "struct ") ?? line.clone()
+        for part in (after(rest, "{") ?? rest).split("pub ") {
+            let .Some(name) = before(part, ": ") else { continue }
+            if name.is_empty() || !line.contains("pub $name: ") { continue }
+            let clean = true
+            for i in 0..name.len() { clean = clean && is_word(name.byte(i)) }
+            let declared = part.trim()
+            for end in ["}", ","] {
+                if declared.ends_with(end) { declared = declared[0..declared.len() - 1].trim() }
+            }
+            if clean { out.push(Symbol { name, kind: "field", sig: declared.clone() }) }
+        }
+    }
+    out
+}
+
+/// What all the choices start with.
+pub fn common_start(choices: Vec<Choice>) -> str {
+    if choices.is_empty() { return "" }
+    let out = choices[0].text.clone()
+    for c in choices {
+        let n: u64 = 0
+        while n < out.len() && n < c.text.len() && out.byte(n) == c.text.byte(n) { n += 1 }
+        out = out[0..std.text.floor_char_boundary(out, n)].clone()
+    }
+    out
+}
+
+/// More than this isn't worth reading.
+const MOST_LISTED: u64 = 100
+/// Up to this many are listed with their declarations.
+const MOST_EXPLAINED: u64 = 12
+
+/// The choices as lines for a terminal `width` cells wide.
+pub fn list_choices(choices: Vec<Choice>, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if choices.len() <= MOST_EXPLAINED {
+        for c in choices { out.push(shorten(c.shown, width)) }
+        return out
+    }
+    // What they have in common is already on the prompt's line.
+    let names: Vec<str> = []
+    for c in choices { names.push(last_step(c.text)) }
+    names.sort()
+    let widest: u64 = 0
+    for n in names { widest = std.num.max(widest, n.len()) }
+    let columns = std.num.max(width / (widest + 2), 1)
+    let line = ""
+    let shown = std.num.min(choices.len(), MOST_LISTED)
+    for i in 0..shown {
+        line.push(names[i])
+        if (i + 1) % columns == 0 || i + 1 == shown {
+            out.push(shorten(line, width))
+            line = ""
+        } else {
+            line.push(std.text.repeat(" ", widest + 2 - names[i].len()))
+        }
+    }
+    if shown < choices.len() { out.push("and ${choices.len() - shown} more") }
+    out
+}
+
+/// `find(` for `std.text.find(`, and `text.` for `std.text.`
+priv fn last_step(text: str) -> str {
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '.' && i + 1 < text.len() { start = i + 1 }
+    }
+    text[start..text.len()].clone()
+}
+
+/// `s` on one line of `width` cells. Declarations are ASCII, give or take.
+priv fn shorten(s: str, width: u64) -> str {
+    let line = s.replace("\n", " ")
+    if line.len() < width || width < 8 { return line }
+    "${line[0..std.text.floor_char_boundary(line, width - 4)]}..."
+}

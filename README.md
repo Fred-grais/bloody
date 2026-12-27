@@ -39,7 +39,7 @@ Lines never see the address. Outside `development` the database is read-only, un
 
 `bloody console --env production` picks the second list. Each service is written as it would be inside `provide { ... }`.
 
-At the prompt, an entry continues on the next line while a bracket is open, the arrow keys edit and bring back earlier entries, and Ctrl-C stops a line that takes too long. Entries are remembered between sessions, except those that start with a space; `history = false` in an environment turns that off.
+At the prompt, an entry continues on the next line while a bracket is open, Tab completes names, fields and methods, the arrow keys edit and bring back earlier entries, Ctrl-R searches them, and Ctrl-C stops a line that takes too long. Entries are remembered between sessions, except those that start with a space; `history = false` in an environment turns that off.
 
 ### Scripts
 

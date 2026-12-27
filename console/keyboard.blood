@@ -21,6 +21,9 @@ pub struct Keyboard {
     priv bytes: std.bytes.Bytes,
     priv normal: Termios,
     priv raw: Termios,
+    /// Go on with the entry instead of starting one, and where its cursor is on the screen.
+    priv resuming: bool,
+    priv row: u64,
 }
 
 /// The keyboard of the terminal we run in.
@@ -29,13 +32,15 @@ pub fn open_keyboard(past: Vec<str>) -> Keyboard needs { Termio } {
     let usable = Termio.tcgetattr(0, mut normal) == 0
     let raw = normal.clone()
     Termio.cfmakeraw(mut raw)
-    Keyboard { editor: Editor.new(past), usable, stream: terminal.InputStream.with_options(.{}), bytes: std.bytes.Bytes.new(), normal, raw }
+    Keyboard { editor: Editor.new(past), usable, stream: terminal.InputStream.with_options(.{}), bytes: std.bytes.Bytes.new(), normal, raw, resuming: false, row: 0 }
 }
 
 /// What the user did at the prompt.
 @derive(Eq, Show)
 pub enum Typed {
     Entry(str),
+    /// Tab. The entry stays open: use [[Keyboard.offer]], then ask for the next entry to go on.
+    Complete,
     /// Ctrl-C.
     Nothing,
     /// Ctrl-D, or the terminal is gone.
@@ -51,7 +56,7 @@ pub fn Keyboard.next_entry(mut k: Keyboard, prompt: str) -> Typed needs { Termio
     // Bracketed paste: a pasted newline is then text rather than Enter.
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
     let typed = try k.read_entry(prompt)
-    std.sys.Stdio.write_out("\u{1b}[?2004l\r\n")?
+    std.sys.Stdio.write_out(if typed is .Ok(.Complete) { "\u{1b}[?2004l" } else { "\u{1b}[?2004l\r\n" })?
     typed?
 }
 
@@ -61,8 +66,12 @@ priv fn set_mode(mode: Termios) needs { Termio } {
 }
 
 priv fn Keyboard.read_entry(mut k: Keyboard, prompt: str) -> Typed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
-    k.editor.reset()
-    let row: u64 = 0
+    if !k.resuming {
+        k.editor.reset()
+        k.row = 0
+    }
+    k.resuming = false
+    let row = k.row
     draw(k.editor, prompt, mut row)?
     let stale = false
     loop {
@@ -89,6 +98,12 @@ priv fn Keyboard.read_entry(mut k: Keyboard, prompt: str) -> Typed needs { std.s
             std.sys.Stdio.write_out("\u{1b}[H\u{1b}[2J")?
             row = 0
         }
+        if pressed == .Complete {
+            draw(k.editor, prompt, mut row)?
+            k.resuming = true
+            k.row = row
+            return .Complete
+        }
         if pressed == .Edited || pressed == .ClearScreen { continue }
         k.editor.at = k.editor.text.len()
         draw(k.editor, prompt, mut row)?
@@ -103,9 +118,28 @@ priv fn Keyboard.read_entry(mut k: Keyboard, prompt: str) -> Typed needs { std.s
     }
 }
 
+/// Type what all `choices` share after `start`, or list them if that is nothing new.
+pub fn Keyboard.offer(mut k: Keyboard, prompt: str, start: Option<u64>, choices: Vec<Choice>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    if choices.is_empty() { return }
+    if start is .Some(from) {
+        let shared = common_start(choices)
+        if shared.len() > k.editor.at - from {
+            k.editor.replace(from, shared)
+            return
+        }
+    }
+    // Below the entry, which is then drawn again under the list.
+    let e = k.editor.clone()
+    e.at = e.text.len()
+    let row = k.row
+    draw(e, prompt, mut row)?
+    std.sys.Stdio.write_out("\r\n${std.text.join(list_choices(choices, terminal_width()), "\r\n")}\r\n")?
+    k.row = 0
+}
+
 /// Draw the entry over the last drawing, whose cursor is `row` rows below its start.
 priv fn draw(e: Editor, prompt: str, mut row: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
-    let p = picture(prompt, e.text, e.at, terminal_width())
+    let p = picture(e.prompt(prompt), e.text, e.at, terminal_width())
     let out = "${up(row)}\r\u{1b}[J${p.text}${up(p.last_row - p.cursor_row)}\r"
     if p.cursor_column > 0 { out.push("\u{1b}[${p.cursor_column}C") }
     std.sys.Stdio.write_out(out)?

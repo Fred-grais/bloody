@@ -1,0 +1,107 @@
+namespace bloody.console
+
+priv fn some_symbols() -> Vec<Symbol> {
+    let all: Vec<Symbol> = []
+    for (name, kind, sig) in [
+        ("shop.Item", "struct", "pub struct Item"),
+        ("shop.Item.price", "fn", "pub fn Item.price(i: Item) -> u64"),
+        ("shop.Item.scaled", "fn", "pub fn Item.scaled(i: view Item, by: u64) -> Item"),
+        ("shop.Item.new", "fn", "pub fn Item.new(name: str) -> Item"),
+        ("shop.pen", "fn", "pub fn pen() -> Item"),
+        ("shop.total", "fn", "pub fn total(item: Item, count: u64) -> u64"),
+        ("shop.totals.week", "fn", "pub fn totals.week(of: u64) -> Vec<u64> fails { std.NotFound }"),
+        ("std.text.find", "fn", "pub fn std.text.find(s: str, needle: str) -> u64 fails { NotFound }"),
+        ("std.text.repeat", "fn", "pub fn std.text.repeat(s: str, n: u64) -> str"),
+    ] { all.push(Symbol { name: name.clone(), kind: kind.clone(), sig: sig.clone() }) }
+    all
+}
+
+priv fn texts(choices: Vec<Choice>) -> str {
+    let out: Vec<str> = []
+    for c in choices { out.push(c.text.clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn paths(path: str) -> str {
+    texts(complete_path(path, "shop", ["shop", "std"], [Variable { name: "tomato", ty: "u64", handle: 1 }], some_symbols()))
+}
+
+test "what is being typed" {
+    let vars: Vec<Variable> = [Variable { name: "item", ty: "shop.Item", handle: 1 }]
+    assert target_of("1 + tot", vars) == .Path { path: "tot", start: 4 }
+    assert target_of("std.te", vars) == .Path { path: "std.te", start: 0 }
+    assert target_of("f(item.ce", vars) == .OfVariable { variable: "item", prefix: "ce", start: 7 }
+    assert target_of("shop.pen(g(1), \")\").na", vars) == .OfResult { function: "shop.pen", prefix: "na", start: 20 }
+    assert target_of("total(", vars) == .Arguments { function: "total" }
+    assert target_of("\"$${it", vars) == .Path { path: "it", start: 3 }
+    for nothing in ["", "1 + ", "\"tot", "// tot", "(1 + 2).", "item.name.le)"] { assert target_of(nothing, vars) == .Nothing }
+}
+
+test "paths go on one part at a time" {
+    assert paths("to") == "tomato total( totals."
+    assert paths("shop.to") == "shop.total( shop.totals."
+    assert paths("s") == "shop. std."
+    assert paths("std.t") == "std.text."
+    assert paths("std.text.f") == "std.text.find("
+    assert paths("pe") == "pen()"
+    assert paths("Item.") == "Item.price( Item.scaled( Item.new("
+    assert paths("zzz") == ""
+}
+
+test "members are fields and methods, not constructors" {
+    let fields = fields_of("namespace shop;\n@derive(Show)\npub struct Item {\n    /// The: name\n    pub name: str,\n    secret: u64,\n    pub parts: Vec<(str, u64)>,\n}")
+    assert fields.len() == 2 && fields[1].sig == "parts: Vec<(str, u64)>"
+    assert texts(complete_member("", "shop.Item", fields, some_symbols())) == "name parts price() scaled("
+    assert texts(complete_member("p", "shop.Item", fields, some_symbols())) == "parts price()"
+    assert texts(complete_member("", "str", [], some_symbols())) == "find( repeat("
+    assert fields_of("pub struct P { pub x: u64, pub y: u64 }").len() == 2
+}
+
+test "types of results" {
+    assert result_type("pub fn pen() -> Item") == "Item"
+    assert result_type("pub fn f(g: |u8| -> bool) -> Vec<u64> needs { A } fails { B }") == "Vec<u64>"
+    assert result_type("pub fn f(x: u64) needs { A }") == ""
+    assert resolve_type("Item", "shop.a.pen", some_symbols()) == "shop.Item"
+    assert resolve_type("u64", "shop.pen", some_symbols()) == "u64"
+}
+
+test "a tab types what all choices share" {
+    assert common_start(complete_path("t", "shop", [], [], some_symbols())) == "total"
+    assert common_start([]) == ""
+}
+
+test "long lists fit the terminal" {
+    let many: Vec<Choice> = []
+    for i in 0..130u64 { many.push(Choice { text: "std.x.name${229 - i}", shown: "" }) }
+    let lines = list_choices(many, 30)
+    assert lines[0] == "name100  name101  name102"
+    assert lines[lines.len() - 1] == "and 30 more"
+    for l in lines { assert l.len() <= 30 }
+}
+
+test "ctrl-r finds entries by any part of them" {
+    let e = Editor.new(["let a = 1", "total(pen(), 2)", "pen()", "total(pen(), 3)"])
+    e.insert("draft")
+    let _ = e.press('r', terminal.MOD_CTRL)
+    typed(mut e, "tot")
+    assert e.text == "total(pen(), 3)"
+    let _ = e.press('r', terminal.MOD_CTRL)
+    assert e.text == "total(pen(), 2)" && e.prompt("> ") == "(search: tot) "
+    // Nothing older: stay.
+    let _ = e.press('r', terminal.MOD_CTRL)
+    assert e.text == "total(pen(), 2)"
+    assert e.press(terminal.KEY_ENTER, 0) == .Submit
+}
+
+test "ctrl-r can be left with or without the entry it found" {
+    let e = Editor.new(["pen()"])
+    e.insert("draft")
+    let _ = e.press('r', terminal.MOD_CTRL)
+    typed(mut e, "pe")
+    let _ = e.press('g', terminal.MOD_CTRL)
+    assert e.text == "draft" && e.prompt("> ") == "> "
+    let _ = e.press('r', terminal.MOD_CTRL)
+    typed(mut e, "pe")
+    typed(mut e, "<")
+    assert e.text == "pen()" && e.at == 4 && e.prompt("> ") == "> "
+}

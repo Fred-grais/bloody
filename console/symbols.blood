@@ -1,0 +1,115 @@
+/// Asking the compiler which names exist.
+namespace bloody.console
+
+/// The public names of one package, or of `std`.
+priv struct Known {
+    root: str,
+    symbols: Vec<Symbol>,
+}
+
+/// What completion has learned about a project, until it changes.
+pub struct Catalog { priv known: Vec<Known> = [] }
+
+/// The parts we use of what `blood --json map` prints.
+@derive(std.Json)
+priv struct Listing { sigs: Vec<Listed> = [] }
+
+@derive(std.Json)
+priv struct Listed { name: str, kind: str, visibility: str, sig: str }
+
+@derive(std.Json)
+priv struct Source { text: str = "" }
+
+/// Forget everything that an edit of the project can change.
+pub fn Catalog.forget(mut c: Catalog) { c.known.retain({ k => k.root == "std" }) }
+
+/// The public names that start with `root` and a dot. None if the compiler can't say, for instance
+/// because the project doesn't parse right now.
+pub fn Catalog.symbols(mut c: Catalog, root: str, package_dir: str) -> Vec<Symbol> needs { std.sys.Process } {
+    for k in c.known {
+        if k.root == root { return k.symbols.clone() }
+    }
+    let symbols: Vec<Symbol> = []
+    let .Some(said) = ask(["--json", "map", "--sig", "$root.*", "--limit=1000000"], package_dir) else { return symbols }
+    let listing = try std.json.decode<Listing>(said)
+    let .Ok(found) = listing else { return symbols }
+    for l in found.sigs {
+        if l.visibility == "pub" && l.kind != "impl" && l.kind != "test" { symbols.push(Symbol { name: l.name.clone(), kind: l.kind.clone(), sig: l.sig.clone() }) }
+    }
+    c.known.push(Known { root: root.clone(), symbols: symbols.clone() })
+    symbols
+}
+
+/// The public fields of the struct `name`.
+pub fn struct_fields(name: str, package_dir: str) -> Vec<Symbol> needs { std.sys.Process } {
+    let .Some(said) = ask(["--json", "show", name.clone()], package_dir) else { return [] }
+    match try std.json.decode<Source>(said) { .Ok(s) => fields_of(s.text), .Err(_) => [] }
+}
+
+priv fn ask(args: [str], dir: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("blood")
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = dir.clone()
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => if out.status is .Code { code: 0 } { .Some(out.stdout.clone()) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+/// The packages a manifest names, `package` first, by the first part of their names.
+pub fn roots_in(manifest: str, package: str) -> Vec<str> {
+    let roots: Vec<str> = [package.clone(), "std"]
+    let parts = manifest.split("Dep {")
+    for i in 1..parts.len() {
+        let name = before(after(parts[i], "name: \"") ?? "", "\"") ?? ""
+        let root = before(name, ".") ?? name
+        if !root.is_empty() && !roots.contains(root) { roots.push(root) }
+    }
+    roots
+}
+
+/// Ways to finish what `before`, the entry up to the cursor, ends with, and where they go. With no
+/// place for them, they are only to be shown.
+pub fn Catalog.complete(mut c: Catalog, before: str, package: str, roots: Vec<str>, variables: Vec<Variable>, package_dir: str) -> (Option<u64>, Vec<Choice>) needs { std.sys.Process } {
+    match target_of(before, variables) {
+        .Nothing => (Option<u64>.None, [])
+        .Path { path, start } => {
+            let symbols = c.reach(path, package, roots, package_dir)
+            (.Some(start), complete_path(path, package, roots, variables, symbols))
+        }
+        .Arguments { function } => {
+            let symbols = c.reach(function, package, roots, package_dir)
+            match find_function(function, package, symbols) {
+                .Some(f) => (Option<u64>.None, [Choice { text: "", shown: f.sig }])
+                .None => (Option<u64>.None, [])
+            }
+        }
+        .OfVariable { variable, prefix, start } => {
+            let ty = ""
+            for v in variables {
+                if v.name == variable { ty = v.ty.clone() }
+            }
+            (.Some(start), c.members(prefix, ty, package, roots, package_dir))
+        }
+        .OfResult { function, prefix, start } => {
+            let symbols = c.reach(function, package, roots, package_dir)
+            let .Some(f) = find_function(function, package, symbols) else { return (Option<u64>.None, []) }
+            let ty = resolve_type(result_type(f.sig), f.name, symbols)
+            (.Some(start), c.members(prefix, ty, package, roots, package_dir))
+        }
+    }
+}
+
+priv fn Catalog.members(mut c: Catalog, prefix: str, ty: str, package: str, roots: Vec<str>, package_dir: str) -> Vec<Choice> needs { std.sys.Process } {
+    let home = methods_home(ty)
+    if !home.contains(".") { return [] }
+    let fields = if home.starts_with("std.") { [] } else { struct_fields(home, package_dir) }
+    complete_member(prefix, ty, fields, c.reach(home, package, roots, package_dir))
+}
+
+/// The names that `path` could be one of.
+priv fn Catalog.reach(mut c: Catalog, path: str, package: str, roots: Vec<str>, package_dir: str) -> Vec<Symbol> needs { std.sys.Process } {
+    let first = before(path, ".") ?? path.clone()
+    let root = if path.contains(".") && roots.contains(first) { first } else { package.clone() }
+    c.symbols(root, package_dir)
+}

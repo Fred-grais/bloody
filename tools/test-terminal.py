@@ -139,6 +139,45 @@ def database(notes, _):
     c.run("count()", "=> ", 10)
     c.end()
 
+def completing(shop, _):
+    c = Console(shop)
+    c.expect("> ")
+    c.run("let item = pen()", "=> ")
+    c.type("wel\t")
+    c.expect("welcome(")
+    c.type("\t")
+    c.expect("pub fn welcome(to: str) -> str needs { Mailer }")
+    c.expect("> welcome(")
+    c.run('"ada")', "=> not sent to ada")
+    c.type("item.\t")
+    c.expect("name: str")
+    c.expect("cents: u64")
+    c.expect("> item.")
+    c.run("c\t", "=> 250")
+    c.type("pen().na\t")
+    c.expect("pen().name")
+    c.run("", "=> pen")
+    c.type("item.name.x" + CTRL_C)
+    c.expect("^C")
+    c.expect("> ")
+    c.type("std.text.gr\t")
+    c.expect("std.text.grapheme_")
+    c.type(CTRL_C)
+    c.expect("> ")
+    # An edit of the project shows up at the next Tab.
+    with open(os.path.join(shop, "main.blood"), "a") as f: f.write("\npub fn brand_new() -> u64 { 77 }\n")
+    c.type("bran\t")
+    c.expect("brand_new()")
+    c.run("", "=> 77")
+    # Tab still indents, and has nothing to say inside a string.
+    c.type('"to\t"\r')
+    c.expect("=> to")
+    c.expect("> ")
+    c.type("\x12elco")
+    c.expect('(search: elco) welcome("ada")')
+    c.run("", "=> not sent to ada")
+    c.end()
+
 def script(shop, _):
     """Ctrl-C stops a script, and the shell can tell."""
     path = os.path.join(os.path.dirname(shop), "endless.bloody")
@@ -149,5 +188,5 @@ def script(shop, _):
     c.expect("stopped.", 5)
     c.end("", status=130)
 
-{"editing": editing, "script": script, "stopping": stopping, "database": database}[sys.argv[1]](sys.argv[2], os.environ.get("XDG_STATE_HOME"))
+{"editing": editing, "completing": completing, "script": script, "stopping": stopping, "database": database}[sys.argv[1]](sys.argv[2], os.environ.get("XDG_STATE_HOME"))
 print(f"ok: terminal session, {sys.argv[1]}")

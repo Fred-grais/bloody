@@ -12,7 +12,7 @@ Each step should be usable or should settle a question. Tick items as they land.
 - [x] **5. PostgreSQL and safety.** A guard process holds the connection. Outside development the database is read-only unless `--write` or `--sandbox` is given. Tested against PostgreSQL 17 without TLS. What is left is under "Not done" in `safety.md`.
 - [x] **6. Scripts.** `bloody run FILE --env NAME` runs a file of statements in the same environment. A script can declare functions and types of its own.
 - [x] **7. Comfort.** Multi-line entries, line editing, history, and Ctrl-C stopping a line without closing the console.
-- [ ] **8. Completion**, and Ctrl-R to search the history.
+- [x] **8. Completion**, and Ctrl-R to search the history. Not completed: fields of fields (`a.b.`), names inside `Type { ... }`, and commands.
 
 ## Open questions
 
