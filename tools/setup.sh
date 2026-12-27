@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the toolchain pinned in package.blood, Clang, and the matching agent skill.
+# Install the toolchain pinned in package.blood, Clang, our packages, and the matching agent skill.
 # Safe to re-run.
 set -eu
 cd "$(dirname "$0")/.."
@@ -23,11 +23,17 @@ if [ ! -x "$toolchain/blood" ]; then
   trap 'rm -rf "$tmp"' EXIT
   # The installer comes from the same tag it installs, and verifies SHA-256 itself.
   curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$tmp/install.sh"
-  sh "$tmp/install.sh" --version "$version"
+  # Leave another default toolchain as it is. `blood` picks the pinned one by itself.
+  keep=
+  [ ! -e "$HOME/.blood/default" ] || keep=--no-default
+  sh "$tmp/install.sh" --version "$version" $keep
 fi
 
 mkdir -p .claude/skills
 ln -sfn "$toolchain/share/skill" .claude/skills/blood
+
+# The packages in package.lock.
+"$toolchain/blood" pkg fetch
 
 "$toolchain/blood" --version
 echo "setup: ok. If 'blood' is not found, run: export PATH=\"\$HOME/.blood/bin:\$PATH\""

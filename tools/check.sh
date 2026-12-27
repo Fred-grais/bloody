@@ -17,6 +17,7 @@ sh tools/test-services.sh > "$out/services" 2>&1 & services=$!
 sh tools/test-variables.sh > "$out/variables" 2>&1 & variables=$!
 sh tools/test-postgres.sh > "$out/postgres" 2>&1 & postgres=$!
 sh tools/test-scripts.sh > "$out/scripts" 2>&1 & scripts=$!
+sh tools/test-install.sh > "$out/install" 2>&1 & install=$!
 sh tools/test-terminal.sh > "$out/terminal" 2>&1 & terminal=$!
 failed=
 wait "$unit" || failed="$failed unit"
@@ -25,6 +26,7 @@ wait "$services" || failed="$failed services"
 wait "$variables" || failed="$failed variables"
 wait "$postgres" || failed="$failed postgres"
 wait "$scripts" || failed="$failed scripts"
+wait "$install" || failed="$failed install"
 wait "$terminal" || failed="$failed terminal"
-cat "$out/unit" "$out/console" "$out/services" "$out/variables" "$out/postgres" "$out/terminal" "$out/scripts"
+cat "$out/unit" "$out/console" "$out/services" "$out/variables" "$out/postgres" "$out/terminal" "$out/scripts" "$out/install"
 [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; }

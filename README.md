@@ -3,7 +3,8 @@
 An interactive console for [Blood](https://blood-lang.org) projects, in the spirit of `rails console`. The goal is to type Blood code and run it with your whole application in reach, while developing or when debugging production.
 
 ```text
-$ blood run -- console examples/shop
+$ cd examples/shop
+$ bloody console
 shop (development)> total(pen(), 2)
 => 500
 shop (development)> reserve(9)
@@ -17,6 +18,29 @@ shop (development)> item.cents = 300
 shop (development)> total(item, 2)
 => 600
 ```
+
+## Install
+
+On Linux with glibc, or macOS 15+ on Apple Silicon (untested):
+
+```sh
+git clone https://github.com/Fred-grais/bloody.git
+cd bloody
+sh tools/setup.sh     # Blood 0.0.25 and Clang, if they are missing; uses sudo apt-get for Clang
+sh tools/install.sh   # builds bloody into ~/.local/bin, or into $BLOODY_BIN
+```
+
+It says so if a folder is missing from your `PATH`. Then, in any folder of a Blood project:
+
+```sh
+bloody console
+```
+
+- Lines are compiled as you type them, so `bloody` needs `blood`, Clang and the project's source on the same machine.
+- The first line of a project takes longer, up to 15 seconds or so if it uses SQLite.
+- To upgrade, run `git pull` and then both scripts again. To uninstall, delete `~/.local/bin/bloody`, and `~/.cache/bloody` and `~/.local/state/bloody` for its cache and your history.
+
+## Use
 
 Functions that need services, such as a mailer or a database, get them from a `console.toml` next to `package.blood`:
 
@@ -63,14 +87,13 @@ $ bloody run restock.bloody examples/shop --env production
 
 **Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. Blood's own cryptography is unaudited, so think twice before using it on production ([safety](docs/safety.md)); see the [roadmap](docs/roadmap.md).
 
-## Set up
+## Work on bloody itself
 
-The dev container does this for you. Elsewhere, on Linux with glibc or macOS 15+ on Apple Silicon:
+The dev container sets itself up. Elsewhere, after `sh tools/setup.sh`:
 
 ```sh
-sh tools/setup.sh
-export PATH="$HOME/.blood/bin:$PATH"
-sh tools/check.sh
+blood run -- console examples/shop   # try a change without installing it
+sh tools/check.sh                    # all the tests
 ```
 
 ## Docs

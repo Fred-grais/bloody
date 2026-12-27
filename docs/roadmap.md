@@ -12,7 +12,13 @@ Each step should be usable or should settle a question. Tick items as they land.
 - [x] **5. PostgreSQL and safety.** A guard process holds the connection. Outside development the database is read-only unless `--write` or `--sandbox` is given. Tested against PostgreSQL 17 without TLS. What is left is under "Not done" in `safety.md`.
 - [x] **6. Scripts.** `bloody run FILE --env NAME` runs a file of statements in the same environment. A script can declare functions and types of its own.
 - [x] **7. Comfort.** Multi-line entries, line editing, history, and Ctrl-C stopping a line without closing the console.
-- [x] **8. Completion**, and Ctrl-R to search the history. Not completed: fields of fields (`a.b.`), names inside `Type { ... }`, and commands.
+- [x] **8. Completion**, and Ctrl-R to search the history. What it leaves out is step 13.
+
+- [x] **9. Installing.** `sh tools/install.sh` builds `bloody` and puts it on the `PATH`, to use on any project.
+- [ ] **10. A record of what was run** outside development: time, environment, mode, entry and whether it succeeded. Never results or addresses. To settle first: other secrets typed into an entry would be recorded too.
+- [ ] **11. Safer sessions.** End a sandbox that sits idle, since it holds locks. Don't leave a script running when `bloody run` is killed.
+- [ ] **12. Checks on GitHub.** Run `tools/check.sh` on every push, with PostgreSQL, and test a TLS connection.
+- [ ] **13. The rest of completion:** `a.b.`, names inside `Type { ... }`, and commands.
 
 ## Open questions
 
