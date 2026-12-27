@@ -38,6 +38,7 @@ bad
 let r = receipt()
 r.total
 let mail = welcome("ada")
+let both = "${welcome("bob")} ${checkout(1)?}"
 mail.len()
 let e = []
 let (a, b) = (1, 2)

@@ -1,0 +1,30 @@
+# whole.bloody
+the total(s): 500, 2
+argument one
+argument two three
+"pen" is a pennot sent to ada: Welcome!
+read 10 bytes
+status 0
+# environment.bloody
+sent from shop@example.com to ada: Welcome!
+status 0
+# fails.bloody
+failed: Refused.Blocked { reason: unpaid bill }
+status 1
+# status.bloody
+status 7
+# broken.bloody
+error: broken.bloody:3: totl is not bound; did you mean shop.total?
+  let b = totl(pen(), 1)
+          ^
+status 1
+# crash.bloody
+blood trap: bounds_check in shop:bloody_entry.main at bloody_entry/entry.blood:8: index 250 out of bounds for len 0
+note: line N of bloody_entry/entry.blood is line N - 6 of crash.bloody
+status 101
+# empty.bloody
+status 0
+bloody: shop/inside.blood is inside the project and ends in .blood, so Blood takes it for part of the project. Give it another ending, such as .bloody
+status 1
+bloody: can't read missing.bloody
+status 1

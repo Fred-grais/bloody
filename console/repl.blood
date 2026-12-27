@@ -1,9 +1,6 @@
 /// The prompt: read a line, compile it with the project's code in reach, run it.
 namespace bloody.console
 
-/// More than any real line needs. Each draft fixes one thing, such as one unqualified name.
-const MAX_DRAFTS: u64 = 16
-
 const HELP: str = """
 Type any Blood expression, or `let x = ...` to keep its value. Public functions of the project are in reach, with or without the
 package name: total(1, 2) or shop.total(1, 2). Edits to the project apply to the next line.
@@ -38,6 +35,8 @@ priv struct Session {
     variables: Vec<Variable>,
     /// How many lines ran in the keeper. Each needs its own file: a loaded image can't be replaced.
     images: u64,
+    /// A script gets our input; for lines, it is where they come from.
+    reads_input: bool,
     /// Where lines reach the database, if there is one.
     socket: Option<str>,
     /// The environment lines get instead of ours, to keep the database's address from them.
@@ -49,10 +48,13 @@ priv struct Session {
 pub struct Options {
     pub environment: Option<str> = .None,
     pub mode: Option<bloody.guard.Mode> = .None,
+    /// The environment `--write` is meant for, when there is nobody to ask.
+    pub confirmed: Option<str> = .None,
 }
 
-/// Run a console on `project` until the input ends. `cache` is a folder only the user can read.
-pub fn run(project: Project, options: Options, cache: str) needs {
+/// Run `script` on `project`, or a console until its input ends. Returns the exit status. `cache` is a
+/// folder only the user can read.
+pub fn run(project: Project, options: Options, script: Option<Script>, cache: str) -> u8 needs {
     Termio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.sys.Unix
 } fails { EnvironmentError, GuardError, NotConfirmed, TooManyConsoles, std.sys.IoError, std.Malformed, std.io.TooLong } {
     let started = load_environment(project.dir, options.environment)?
@@ -60,8 +62,17 @@ pub fn run(project: Project, options: Options, cache: str) needs {
     let input = std.io.StdinLineReader.new(std.io.Options {})
     if mode is .Write && started.is_protected() && started.database is .Some(_) {
         let name = started.name ?? ""
-        std.sys.Stdio.write_out("Lines will be able to change the $name database for good. Type $name to go on: ")?
-        if (input.next_line()? ?? "").trim() != name { fail NotConfirmed {} }
+        let answer = match options.confirmed {
+            .Some(given) => given.clone()
+            .None => {
+                // A script's input is its own, so don't take the answer from it.
+                if script is .Some(_) && !std.sys.Stdio.is_tty(0) { fail NotConfirmed {} }
+                let what = if script is .Some(_) { "This script" } else { "Lines" }
+                std.sys.Stdio.write_err_bytes("$what will be able to change the $name database for good. Type $name to go on: ")?
+                input.next_line()? ?? ""
+            }
+        }
+        if answer.trim() != name { fail NotConfirmed {} }
     }
     let Slot { dir: slot, lock } = claim_slot(project, cache)?
     defer std.sys.Fs.close_quiet(move lock)
@@ -75,6 +86,7 @@ pub fn run(project: Project, options: Options, cache: str) needs {
         learned: Learned {},
         variables: [],
         images: 0,
+        reads_input: script is .Some(_),
         socket: .None,
         child_env: .None,
     }
@@ -86,8 +98,9 @@ pub fn run(project: Project, options: Options, cache: str) needs {
     let guard = start_guard_if_needed(started, mode, s.socket, project.dir)?
     defer close_guard(move guard)
     let interactive = std.sys.Stdio.is_tty(0)
-    let interrupts = watch_interrupts(interactive)?
+    let interrupts = watch_interrupts(interactive || script is .Some(_))?
     defer close_interrupts(move interrupts)
+    if script is .Some(asked) { return run_script(mut s, mut guard, interrupts, asked)? }
     let prompt = "${prompt_label(project.name, started, mode)}> "
     if interactive {
         std.sys.Stdio.write_out("bloody console on ${project.name}. Type help for help.\n")?
@@ -119,42 +132,72 @@ pub fn run(project: Project, options: Options, cache: str) needs {
                     text
                 }
                 .Nothing => continue
-                .End => return
+                .End => return 0
             }
         } else {
             if interactive { std.sys.Stdio.write_out(prompt)? }
             let .Some(line) = input.next_line()? else {
                 if interactive { std.sys.Stdio.write_out("\n")? }
-                return
+                return 0
             }
             line
         }
         match entry.trim() {
             "" => {}
-            "exit" | "quit" => return
+            "exit" | "quit" => return 0
             "help" => std.sys.Stdio.write_out("$HELP\n")?
             "vars" => list_variables(s)?
             code => {
                 // One that came too late to stop the last line mustn't stop this one.
                 let _ = was_interrupted(interrupts)
-                if evaluate(mut s, mut keeper, interrupts, code)? == .Stopped {
-                    std.sys.Stdio.eprintln("stopped. Anything the line had already done stays done")
-                    tell_guard_to_stop(mut guard)
-                }
+                if evaluate(mut s, mut keeper, interrupts, code)? is .Stopped { report_stop("line", mut guard) }
             }
         }
     }
 }
 
-/// How a line that got to run ended, as far as the prompt cares.
-@derive(Copy, Eq)
-priv enum Ended { Done, Stopped }
+/// Compile the whole script, then run it once. Returns its exit status, by the shell's conventions
+/// when it was stopped or killed.
+priv fn run_script(mut s: Session, mut guard: Option<std.sys.IoChild>, interrupts: Option<std.sys.SignalWatcher>, script: Script) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio
+} fails { std.sys.IoError } {
+    if build_line(mut s, interrupts, Draft { code: script.code.clone(), script: .Some(script.file.clone()) })? is .None { return 1 }
+    if was_interrupted(interrupts) { return 130 }
+    match launch(s, script.args)? {
+        .Done { status } => {
+            if status == CRASHED {
+                std.sys.Stdio.eprintln("note: line N of $ENTRY_DIR/entry.blood is line N - ${FIRST_LINE - 1} of ${script.file}")
+            }
+            status
+        }
+        .Stopped => {
+            report_stop("script", mut guard)
+            130
+        }
+    }
+}
+
+priv fn report_stop(what: str, mut guard: Option<std.sys.IoChild>) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("stopped. Anything the $what had already done stays done")
+    tell_guard_to_stop(mut guard)
+}
+
+/// How something that got to run ended.
+@derive(Copy)
+priv enum Ended {
+    Done { status: u8 },
+    /// By Ctrl-C.
+    Stopped,
+}
 
 priv fn ended(signal: u64) -> Ended needs { std.sys.Stdio } {
     if signal == SIGINT { return .Stopped }
-    std.sys.Stdio.eprintln("error: the line was killed by signal $signal")
-    .Done
+    std.sys.Stdio.eprintln("error: killed by signal $signal")
+    .Done { status: (128 + signal % 128).to_u8() }
 }
+
+/// The exit status of a Blood program that broke a rule at run time, such as an index out of range.
+const CRASHED: u8 = 101
 
 const SIGINT: u64 = 2
 
@@ -259,14 +302,14 @@ priv fn evaluate(mut s: Session, mut keeper: Option<std.os.Fd>, interrupts: Opti
     if line.starts_with("let ") {
         let .Some((binding, code)) = parse_let(line) else {
             std.sys.Stdio.eprintln("error: only `let NAME = ...` and `let NAME: TYPE = ...` can be kept")
-            return .Done
+            return .Done { status: 1 }
         }
         draft = Draft { code, binding: .Some(binding) }
     }
     draft.variables = mentioned(s.variables, draft.code)
-    let .Some(built) = build_line(mut s, interrupts, draft)? else { return .Done }
-    if was_interrupted(interrupts) { return .Done }
-    if built.is_kept() { launch_kept(mut s, mut keeper, built)? } else { launch(s)? }
+    let .Some(built) = build_line(mut s, interrupts, draft)? else { return .Done { status: 1 } }
+    if was_interrupted(interrupts) { return .Done { status: 1 } }
+    if built.is_kept() { launch_kept(mut s, mut keeper, built)? } else { launch(s, [])? }
 }
 
 /// Run the compiled line in the keeper, starting one if there is none.
@@ -276,14 +319,14 @@ priv fn launch_kept(mut s: Session, mut keeper: Option<std.os.Fd>, line: Draft) 
     if keeper is .None {
         let pin = manifest_value(std.sys.Fs.read_text(std.path.join(s.project.dir, "package.blood"))?, "toolchain")
         let started = try { start_keeper(std.path.join(std.path.parent(s.binary) ?? "", "keeper"), s.project.dir, pin, s.child_env)? } catch {
-            KeeperError { .. } => return .Done
+            KeeperError { .. } => return .Done { status: 1 }
             std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
         }
         let none = move keeper
         keeper = .Some(move started)
         close_keeper(move none)
     }
-    let .Some(fd) = keeper else { return .Done }
+    let .Some(fd) = keeper else { return .Done { status: 1 } }
     let image = s.image_path()
     let outcome = try run_kept(fd, image)
     // Loaded by now, or never will be.
@@ -305,7 +348,7 @@ priv fn launch_kept(mut s: Session, mut keeper: Option<std.os.Fd>, line: Draft) 
             close_keeper(move gone)
         }
     }
-    .Done
+    .Done { status: 0 }
 }
 
 priv fn Session.image_path(s: Session) -> str { "${s.binary}-${s.images}.so" }
@@ -331,7 +374,9 @@ priv fn build_line(mut s: Session, interrupts: Option<std.sys.SignalWatcher>, li
     // What the compiler said before we guessed a type. If the guess doesn't help, that is the
     // message that makes sense to the user.
     let unguessed: Option<str> = .None
-    for _ in 0..MAX_DRAFTS {
+    // Each try fixes one thing, such as one unqualified name. No line needs many.
+    let tries: u64 = if line.script is .Some(_) { 500 } else { 16 }
+    for _ in 0..tries {
         let compiled = compile(s, draft)?
         // The same Ctrl-C stops the compiler, so what it said means nothing.
         if was_interrupted(interrupts) { return .None }
@@ -353,7 +398,7 @@ priv fn build_line(mut s: Session, interrupts: Option<std.sys.SignalWatcher>, li
             }
         }
     }
-    std.sys.Stdio.eprintln("error: gave up after $MAX_DRAFTS tries at compiling this line")
+    std.sys.Stdio.eprintln("error: gave up after $tries tries at compiling this")
     .None
 }
 
@@ -396,15 +441,23 @@ priv struct Report {
     message: Option<str> = .None,
 }
 
-/// Run the compiled entry in the project's folder, writing straight to the terminal.
-priv fn launch(s: Session) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+/// Run the compiled entry in the project's folder, with our own input and output.
+priv fn launch(s: Session, args: Vec<str>) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = std.sys.command(s.binary)
+    for a in args { std.sys.arg(mut cmd, a) }
     cmd.cwd = s.project.dir.clone()
     cmd.env = s.child_env.clone()
-    cmd.stdout = .Inherit
-    cmd.stderr = .Inherit
-    match std.sys.Process.run_status(cmd)?.status {
+    let options = std.sys.SpawnOptions.piped()
+    // A line must not eat the lines after it, but a script may be fed data.
+    // So that Ctrl-C reaches it.
+    options.own_group = false
+    options.stdin = if s.reads_input { .Inherit } else { .Null }
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, options)?
+    match std.sys.IoChild.wait(move child)? {
+        .Code { code } => .Done { status: code }
         .Signal { number } => ended(number.to_u64())
-        _ => .Done
+        .Unknown => .Done { status: 1 }
     }
 }

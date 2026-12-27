@@ -12,7 +12,7 @@ Until that changes, treat production use as a risk the operator accepts knowingl
 
 `tools/test-postgres.sh` checks each of these against a real server, except where noted.
 
-1. **Read-only by default** in every environment but `development`. `--write` allows changes, after the user types the environment's name.
+1. **Read-only by default** in every environment but `development`. `--write` allows changes, after the user types the environment's name. A script without a terminal needs `--confirm NAME` instead.
 2. **Two barriers against writes.** The guard refuses anything `sql` marks as a write, and runs every other statement in its own read-only transaction, which it always rolls back. PostgreSQL also gets `default_transaction_read_only=on`. SQLite can't refuse a write disguised as a query, so there it runs and is undone.
 3. **`--sandbox`** keeps the whole session in one transaction that is never committed. It can't undo sequence increments or anything outside the database, and it holds locks until the console closes.
 4. **The prompt shows the environment and the mode**, with `WRITE` in capitals outside development (unit test).
@@ -27,6 +27,7 @@ A project shouldn't rely on this alone. **Use a database role that can't write**
 
 ## Not done
 
+- Killing `bloody run` with a signal other than Ctrl-C's may leave the script itself running, but without its database: the guard ends with `bloody`.
 - There is no record of what was run.
 - A sandbox can sit idle holding locks for as long as the console is open.
 - TLS connections are untested.

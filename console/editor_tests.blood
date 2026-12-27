@@ -121,3 +121,16 @@ test "secrets stay out of history" {
     assert !may_be_kept(" let token = \"x\"")
     assert !may_be_kept("connect(\"postgres://me:hunter2@db/x\")")
 }
+
+test "a scan tells code from text and comments" {
+    let code = "f(\"a $${b} c\") // d\nr#\"e\"# 'g' h"
+    let is_code = scan(code).is_code
+    assert is_code.len() == code.len()
+    let kept = ""
+    for i in 0..code.len() { if is_code[i] && is_word(code.byte(i)) { kept.push(code[i..i + 1]) } }
+    assert kept == "fbh"
+}
+
+test "a scan covers all of a string that never ends" {
+    for code in ["r\"abc", "\"abc", "\"\"\"abc", "\"a\\"] { assert scan(code).is_code.len() >= code.len() }
+}

@@ -13,9 +13,11 @@ export BLOODY="${BLOODY:-"$work/bloody"}"
 export XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state"
 export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$HOME/.cache/blood}"
 
+python3 tools/test-terminal.py script "$work/shop" > "$work/script" 2>&1 & script=$!
 python3 tools/test-terminal.py stopping "$work/shop" > "$work/stopping" 2>&1 & stopping=$!
 failed=0
 XDG_STATE_HOME="$work/state2" python3 tools/test-terminal.py editing "$work/shop" || failed=1
 wait "$stopping" || failed=1
-cat "$work/stopping"
+wait "$script" || failed=1
+cat "$work/stopping" "$work/script"
 [ "$failed" = 0 ]

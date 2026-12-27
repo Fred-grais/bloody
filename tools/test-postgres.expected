@@ -5,12 +5,12 @@
 => Option.None
 # production, read-only
 => 2
-refused: this console is read-only. Leave and reopen it with --write, or with --sandbox to try something that is undone at the end
+refused: the database is read-only here. Start again with --write to change it, or with --sandbox to undo everything at the end
 failed: Error.Usage
-note: the database refuses writes, because this console is read-only. Leave and reopen it with --write, or with --sandbox to try something that is undone at the end
+note: the database refuses writes, because the database is read-only here. Start again with --write to change it, or with --sandbox to undo everything at the end
 failed: Error.Transaction
 => off
-note: the database refuses writes, because this console is read-only. Leave and reopen it with --write, or with --sandbox to try something that is undone at the end
+note: the database refuses writes, because the database is read-only here. Start again with --write to change it, or with --sandbox to undo everything at the end
 failed: Error.Transaction
 refused: `COMMIT` would end the transaction that protects this console. Use `sql.tx` instead
 failed: Error.Usage
@@ -26,9 +26,22 @@ refused: `COMMIT` would end the transaction that protects this console. Use `sql
 failed: Error.Usage
 => 6
 # write, not confirmed
-Lines will be able to change the production database for good. Type production to go on: bloody: not confirmed, so nothing was opened
+Lines will be able to change the production database for good. Type production to go on: bloody: not confirmed, so nothing was opened. Type the environment's name when asked, or give it with --confirm
 # write, confirmed
 Lines will be able to change the production database for good. Type production to go on: => 1
+# scripts: read-only, sandbox, unconfirmed, confirmed for something else
+refused: the database is read-only here. Start again with --write to change it, or with --sandbox to undo everything at the end
+failed: sql.Error
+status 1
+3 then 4
+status 0
+bloody: not confirmed, so nothing was opened. Type the environment's name when asked, or give it with --confirm
+status 1
+bloody: not confirmed, so nothing was opened. Type the environment's name when asked, or give it with --confirm
+status 1
+# script, confirmed
+3 then 4
+status 0
 # wrong password
 bloody: the database in DATABASE_URL can't be used: Error.Connection
 # address in the file

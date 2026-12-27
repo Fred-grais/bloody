@@ -31,3 +31,12 @@ test "a mode can be asked for once" {
 test "anything else is reported by name" {
     assert parse_command(["--nope"]) == .Unknown("--nope")
 }
+
+test "a script takes options before -- and arguments after it" {
+    let production = bloody.console.Options { environment: .Some("production"), mode: .Some(.Write), confirmed: .Some("production") }
+    let want = Command.Run { file: "fix.bloody", args: ["--env", "x"], dir: "shop", options: production }
+    assert parse_command(["run", "fix.bloody", "shop", "--env", "production", "--write", "--confirm", "production", "--", "--env", "x"]) == want
+    assert parse_command(["run", "a"]) == .Run { file: "a", args: [], dir: ".", options: bloody.console.Options {} }
+    assert parse_command(["run"]) is .Unknown(_)
+    assert parse_command(["run", "--env", "x"]) is .Unknown(_)
+}

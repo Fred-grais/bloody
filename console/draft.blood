@@ -17,7 +17,7 @@ const VARIABLES_LINE: u64 = 5
 const UNKNOWN: str = "Unknown"
 
 /// The line of the generated file that holds the first line of input.
-const FIRST_LINE: u64 = 7
+pub const FIRST_LINE: u64 = 7
 
 /// Longer results are cut, in bytes. A query can return a whole table.
 const MAX_SHOWN: u64 = 20000
@@ -55,6 +55,8 @@ pub struct Draft {
     pub copies: bool = false,
     /// The variables the code uses.
     pub variables: Vec<Variable> = [],
+    /// The code is a script from this file: statements, whose value nobody asked for.
+    pub script: Option<str> = .None,
 }
 
 /// Every error type the program can fail with.
@@ -97,6 +99,7 @@ priv fn Draft.after_input(d: Draft) -> str {
 
 pub fn Draft.source(d: Draft) -> str {
     if d.is_kept() { return d.kept_source() }
+    if d.script is .Some(_) { return d.script_source() }
     let failures = d.all_failures()
     // `catch` can only print an error when there is a single type of it.
     let catches = failures.len() == 1 && d.show_failure && !d.several
@@ -147,20 +150,35 @@ priv fn Draft.kept_source(d: Draft) -> str {
     "namespace bloody_entry\npriv struct $UNKNOWN {} @export(\"${LINE_SYMBOL}\")\npub fn line() -> u64 { let bloody_kept: u64 = 1; provide { ${d.host()} } {\n$opens ${d.wires()}\n${takes}let $target =\n(\n${d.code}\n)${d.after_input()}\n$ending\n$puts\n} $closes\n}\nbloody_kept }\n"
 }
 
+/// The program for a script. It exits with 1 if the script failed. The lines before the code are as
+/// many as in the other programs.
+priv fn Draft.script_source(d: Draft) -> str {
+    let failures = d.all_failures()
+    let opens = if failures.is_empty() { "" } else { "try {" }
+    let closes = if failures.is_empty() { "" } else { "} catch {\n${d.failure_arms()}}" }
+    "namespace bloody_entry\n\npub fn main() -> u8 { let bloody_status: u8 = 1; provide { ${d.host()} } {\n$opens ${d.wires()}\nlet _ =\n{\n${d.code}\n}\nbloody_status = 0\n} $closes\n}\nbloody_status }\n"
+}
+
 /// A draft that answers the first of `diagnostics`, or `.None` if only the user can fix it.
 pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Draft> {
     if diagnostics.is_empty() { return .None }
     let said = diagnostics[0].clone()
     let next = d.clone()
     // Changing the input can't repair a service; only a failure to start it can be declared.
-    let starting = d.wired && entry_line(said) == SERVICES_LINE
+    // An incomplete `catch` is reported on the same line, but is about the code.
+    let starting = d.wired && entry_line(said) == SERVICES_LINE && diagnostic_code(said) != "non_exhaustive_match"
     if starting && (diagnostic_code(said) != "unhandled_failure" || said.contains(" raises ")) {
         return .None
     }
     match diagnostic_code(said) {
         "unbound_name" => {
             let .Some(full) = suggested_name(said, package) else { return .None }
-            next.code = qualify(d.code, full.name, full.path)
+            next.code = if d.script is .Some(_) {
+                let .Some(at) = position(said) else { return .None }
+                qualify_once(d.code, at.offset(d.code), full.name, full.path)
+            } else {
+                qualify(d.code, full.name, full.path)
+            }
             if d.binding is .Some(b) && b.ty is .Some(t) {
                 next.binding = .Some(Binding { name: b.name.clone(), ty: .Some(qualify(t, full.name, full.path)) })
             }
@@ -174,7 +192,10 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
             if raised is .Some(_) {
                 match mark_call(said, d.code) {
                     .Some(code) => { next.code = code }
-                    .None => { next.propagate = true }
+                    .None => {
+                        if d.script is .Some(_) { return .None }
+                        next.propagate = true
+                    }
                 }
             }
             for name in backticked(named) {
@@ -188,7 +209,7 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
         "trait_impl" => {
             let .Some(rest) = after(said, "no impl of `std.Show` for `") else { return .None }
             let .Some(name) = before(rest, "`") else { return .None }
-            if d.show_failure && d.all_failures().contains(name) { next.show_failure = false } else { next.unprintable = .Some(name) }
+            if d.show_failure && d.all_failures().contains(name) { next.show_failure = false } else if d.script is .None { next.unprintable = .Some(name) }
         }
         "service_wiring" => {
             if !d.services.is_empty() { next.wired = true }
@@ -196,7 +217,7 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
         "non_exhaustive_match" => {
             let .Some(rest) = after(said, "this `catch` does not cover every case of `") else { return .None }
             let .Some(name) = before(rest, "`") else { return .None }
-            if !d.is_kept() || d.failures.contains(name) { return .None }
+            if (!d.is_kept() && d.script is .None) || d.failures.contains(name) { return .None }
             next.failures.push(name)
         }
         "unsupported_pattern" => {
@@ -218,7 +239,7 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
             if d.binding is .Some(_) { next.copies = true }
         }
         "untyped_literal" => {
-            if d.guess is .None { next.guess = .Some(guess_type(d.code)) }
+            if d.guess is .None && d.script is .None { next.guess = .Some(guess_type(d.code)) }
         }
         _ => {}
     }
@@ -232,12 +253,8 @@ priv fn mark_call(said: str, code: str) -> Option<str> {
     let path = (before(callee, "`") ?? "").split(".")
     if path.is_empty() { return .None }
     let name = path[path.len() - 1].clone()
-    // The offset of the reported place, then of the callee's name: in `a().b()` both calls start
-    // at `a`.
-    let i: u64 = at.column - 1
-    let lines = code.lines()
-    if at.line >= lines.len() { return .None }
-    for k in 0..at.line { i += lines[k].len() + 1 }
+    // The callee's name can come later: in `a().b()` both calls start at `a`.
+    let i = at.offset(code)
     while i < code.len() && !(word_at(code, i, name) && (i == 0 || !is_word(code.byte(i - 1)))) { i += 1 }
     let .Some(end) = call_end(code, i + name.len()) else { return .None }
     if end < code.len() && code.byte(end) == '?' { return .None }
@@ -246,22 +263,15 @@ priv fn mark_call(said: str, code: str) -> Option<str> {
 
 /// Where the call whose arguments open at or after `from` ends.
 priv fn call_end(code: str, from: u64) -> Option<u64> {
+    let is_code = scan(code).is_code
     let depth: u64 = 0
-    let quoted = false
-    let i = from
-    while i < code.len() {
-        let b = code.byte(i)
-        if quoted && b == '\\' {
-            i += 2
-            continue
-        }
-        if b == '"' { quoted = !quoted }
-        if !quoted && b == '(' { depth += 1 }
-        if !quoted && b == ')' {
+    for i in from..code.len() {
+        if !is_code[i] { continue }
+        if code.byte(i) == '(' { depth += 1 }
+        if code.byte(i) == ')' {
             if depth <= 1 { return if depth == 1 { .Some(i + 1) } else { .None } }
             depth -= 1
         }
-        i += 1
     }
     .None
 }
@@ -280,6 +290,16 @@ priv fn position(said: str) -> Option<Position> {
     let column = std.num.parse_u64(numbers[1]) ?? 0
     if line < FIRST_LINE || column == 0 { return .None }
     .Some(Position { line: line - FIRST_LINE, column })
+}
+
+/// The place in bytes from the start of `code`, or its length if it lies outside.
+priv fn Position.offset(p: Position, code: str) -> u64 {
+    let start: u64 = 0
+    for _ in 0..p.line {
+        start = line_end(code, start) + 1
+        if start >= code.len() { return code.len() }
+    }
+    std.num.min(start + p.column - 1, code.len())
 }
 
 /// The code in `[check] rejected CODE: message`.
@@ -305,53 +325,31 @@ priv fn suggested_name(said: str, package: str) -> Option<Suggestion> {
 /// Replace the bare name `name` with `path`, leaving quoted text, longer names, members
 /// (`x.name`) and field labels (`name: 1`) alone. Code inside `"${...}"` is code, not text.
 pub fn qualify(code: str, name: str, path: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let quoted = false
-    // For each `${` we are inside, how many `{` are open within it.
-    let holes: Vec<u64> = []
-    let i: u64 = 0
-    while i < code.len() {
-        let b = code.byte(i)
-        let pair = i + 1 < code.len()
-        if quoted && pair && (b == '\\' || (b == '$' && code.byte(i + 1) != '{')) {
-            // An escape, `$$`, or `$name`, which can only be a local.
-            out.push_byte(b)
-            out.push_byte(code.byte(i + 1))
-            i += 2
-            continue
-        }
-        if quoted && pair && b == '$' {
-            holes.push(0)
-            quoted = false
-            out.push_byte(b)
-            out.push_byte(code.byte(i + 1))
-            i += 2
-            continue
-        }
-        if b == '"' {
-            quoted = !quoted
-        } else if !quoted && !holes.is_empty() {
-            let last = holes.len() - 1
-            if b == '{' { holes[last] += 1 }
-            if b == '}' {
-                if holes[last] == 0 {
-                    let _ = holes.pop() ?? 0
-                    quoted = true
-                } else {
-                    holes[last] -= 1
-                }
-            }
-        }
-        let starts = !quoted && (i == 0 || !(is_word(code.byte(i - 1)) || code.byte(i - 1) == '.'))
-        if starts && word_at(code, i, name) && !is_label(code, i + name.len()) {
-            out.push_str(path)
-            i += name.len()
-        } else {
-            out.push_byte(b)
-            i += 1
+    let is_code = scan(code).is_code
+    let out = ""
+    let done: u64 = 0
+    for i in 0..code.len() {
+        if i >= done && is_code[i] && is_bare_name(code, i, name) {
+            out.push("${code[done..i]}$path")
+            done = i + name.len()
         }
     }
-    out.to_str() ?? code.clone()
+    out.push(code[done..code.len()])
+    out
+}
+
+/// Like [[qualify]], but only for the first `name` at or after `from`. The same name may mean a
+/// variable elsewhere in a script.
+priv fn qualify_once(code: str, from: u64, name: str, path: str) -> str {
+    let is_code = scan(code).is_code
+    for i in from..code.len() {
+        if is_code[i] && is_bare_name(code, i, name) { return "${code[0..i]}$path${code[i + name.len()..code.len()]}" }
+    }
+    code.clone()
+}
+
+priv fn is_bare_name(code: str, at: u64, name: str) -> bool {
+    word_at(code, at, name) && (at == 0 || !(is_word(code.byte(at - 1)) || code.byte(at - 1) == '.')) && !is_label(code, at + name.len())
 }
 
 priv fn word_at(code: str, at: u64, name: str) -> bool {
@@ -430,6 +428,7 @@ pub fn explain(said: str, d: Draft) -> str {
     if position(said) is .Some(at) {
         let lines = d.code.lines()
         if at.line < lines.len() {
+            if d.script is .Some(file) { out = "error: $file:${at.line + 1}: $source$message" }
             out.push("\n  ${lines[at.line]}\n  ")
             for _ in 1..at.column { out.push(" ") }
             out.push("^")

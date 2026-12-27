@@ -24,6 +24,7 @@ error: bad is not defined
 => (shop.Receipt, which has no Show)
 => 250
 => not sent to ada: Welcome!
+=> not sent to bob: Welcome! 2
 => 25
 error: this `[]` has no element type here — annotate it, or give it a Vec, Set or Map slot
 error: only `let NAME = ...` and `let NAME: TYPE = ...` can be kept
@@ -35,3 +36,4 @@ n: u64
 left: u64
 r: shop.Receipt
 mail: str
+both: str

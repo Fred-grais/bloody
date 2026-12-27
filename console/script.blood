@@ -1,0 +1,35 @@
+/// Reading a script: a file of statements that runs like one long entry.
+namespace bloody.console
+
+/// What `bloody run` was given.
+@derive(Eq, Show)
+pub struct Script {
+    /// As the user wrote it, for messages.
+    pub file: str,
+    pub code: str,
+    pub args: Vec<str> = [],
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScriptError {
+    Unreadable,
+    /// It would be compiled as part of the project, and break it.
+    InProject,
+}
+
+pub fn ScriptError.explain(e: ScriptError, file: str) -> str {
+    match e {
+        .Unreadable => "can't read $file"
+        .InProject => "$file is inside the project and ends in .blood, so Blood takes it for part of the project. Give it another ending, such as .bloody"
+    }
+}
+
+pub fn load_script(file: str, args: Vec<str>, project: Project) -> Script needs { std.sys.Fs } fails { ScriptError } {
+    let (path, code) = try { (std.sys.Fs.resolve(file)?, std.sys.Fs.read_text(file)?) } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail .Unreadable
+    }
+    if path.ends_with(".blood") && path.starts_with("${project.root}/") { fail .InProject }
+    // `#!/usr/bin/env -S bloody run`, kept as a comment so that lines keep their numbers.
+    if code.starts_with("#!") { code = "// $code" }
+    Script { file: file.clone(), code, args: args.clone() }
+}

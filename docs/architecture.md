@@ -35,7 +35,8 @@ Two consequences:
 | `console/repl.blood` | The loop: sync, compile, revise, run |
 | `console/keyboard.blood` | Reads an entry from a terminal. Raw mode lasts only while typing |
 | `console/editor.blood` | What each key does, and how the entry is drawn. No I/O |
-| `console/complete.blood` | Whether an entry needs another line |
+| `console/complete.blood` | Tells code from text and comments, and whether an entry needs another line |
+| `console/script.blood` | Reads the file for `bloody run` |
 | `console/history.blood` | Earlier entries, on disk |
 
 For each line:
@@ -88,6 +89,10 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 - The generated code takes each variable out of its `std.hot` box, runs the line, and puts it back only if the line succeeded.
 - A variable must be `std.Storable`. A value borrowed from another variable is cloned.
 - The keeper starts with the first variable and exits when the console's end of the socket closes, even if the console is killed. The socket's folder in `/tmp` is private and is removed as soon as they have connected.
+
+## Scripts
+
+`bloody run` opens the same session as a console, compiles the file as one entry (`Draft.script_source`), and runs it once. It differs from a line in three ways: the value isn't printed, it gets our standard input, and an unqualified name is completed only where the compiler reports it, since the same name can be a variable further on.
 
 ## Ctrl-C
 

@@ -86,6 +86,23 @@ rows 2 "a write went through without confirmation"
   { echo production; echo 'add("bread")'; } | console --env production --write
 } >> "$work/got" 2>&1
 rows 3 "a confirmed write was lost"
+# Scripts follow the same rules, and can't ask when nobody is there.
+printf '%s\n' 'let before = count()' 'add("scripted")' 'std.sys.Stdio.write_out("$before then ${count()}\n")?' > "$work/add.bloody"
+run() { status=0; "$bloody" run "$work/add.bloody" "$work/notes" --env production "$@" < /dev/null || status=$?; echo "status $status"; }
+{
+  echo '# scripts: read-only, sandbox, unconfirmed, confirmed for something else'
+  run
+  run --sandbox
+  run --write
+  run --write --confirm staging
+} >> "$work/got" 2>&1
+rows 3 "a script changed the database without permission"
+{
+  echo '# script, confirmed'
+  run --write --confirm production
+} >> "$work/got" 2>&1
+rows 4 "a confirmed script changed nothing"
+db "DELETE FROM notes WHERE body = 'scripted'"
 {
   echo '# wrong password'
   echo 'count()' | DATABASE_URL="postgres://owner:wrong-secret@127.0.0.1:$port/postgres?sslmode=disable" console || true

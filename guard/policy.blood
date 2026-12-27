@@ -100,7 +100,7 @@ pub layer Sandbox(outer: u64): sql.Db needs { sql.Db, std.sys.Stdio } {
     fn run_savepoint(_tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { sql.Db.run_savepoint(session, op, seq)? }
 }
 
-const READ_ONLY: str = "this console is read-only. Leave and reopen it with --write, or with --sandbox to try something that is undone at the end"
+const READ_ONLY: str = "the database is read-only here. Start again with --write to change it, or with --sandbox to undo everything at the end"
 
 priv fn save(outer: u64, last: std.sync.Mutex<u64>) -> u64 needs { sql.Db } fails { sql.Error } {
     let point = last.with({ (mut n: u64) -> u64 =>

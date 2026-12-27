@@ -1,4 +1,4 @@
-/// Deciding whether what was typed so far is a whole entry or needs another line.
+/// Telling code from text and comments, and whole entries from unfinished ones.
 namespace bloody.console
 
 /// What a scan of the code is inside of.
@@ -12,67 +12,87 @@ priv enum Inside {
     Hole,
 }
 
+pub struct Scan {
+    /// For each byte, whether it is code, rather than text or a comment. Code inside `"${...}"` is.
+    pub is_code: Vec<bool>,
+    /// Another line could make the code valid.
+    pub unfinished: bool,
+}
+
 /// Whether to run `code` rather than wait for more. Code that more lines can't repair counts as
 /// complete, so that the compiler gets to explain what is wrong with it.
-pub fn is_complete(code: str) -> bool {
+pub fn is_complete(code: str) -> bool { !scan(code).unfinished }
+
+pub fn scan(code: str) -> Scan {
+    let is_code: Vec<bool> = []
     let inside: Vec<Inside> = []
+    // Nothing that follows can repair it.
+    let broken = false
     // The last character that isn't a space or in a comment.
     let last: u8 = ' '
     let i: u64 = 0
     while i < code.len() {
         let b = code.byte(i)
+        // How many bytes this step takes, and whether they are code.
+        let step: u64 = 1
+        let counts = false
         let top: Option<Inside> = if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }
-        let in_text = top == .Some(.Quotes) || top == .Some(.TripleQuotes)
-        if in_text {
+        if top == .Some(.Quotes) || top == .Some(.TripleQuotes) {
             last = b
-            if b == '\\' { i += 2; continue }
-            if word_of(code, i, "$$$$") { i += 2; continue }
-            if b == '$' && i + 1 < code.len() && code.byte(i + 1) == '{' { inside.push(.Hole); i += 2; continue }
-            if top == .Some(.TripleQuotes) {
-                if word_of(code, i, "\"\"\"") { inside.truncate(inside.len() - 1); i += 3; continue }
-            } else {
-                if b == '"' { inside.truncate(inside.len() - 1) }
-                if b == '\n' { return true }
+            if b == '\\' || word_of(code, i, "$$$$") {
+                step = 2
+            } else if word_of(code, i, "$${") {
+                inside.push(.Hole)
+                step = 2
+            } else if top == .Some(.TripleQuotes) {
+                if word_of(code, i, "\"\"\"") {
+                    inside.truncate(inside.len() - 1)
+                    step = 3
+                }
+            } else if b == '"' || b == '\n' {
+                inside.truncate(inside.len() - 1)
+                broken = broken || b == '\n'
             }
-            i += 1
-            continue
-        }
-        if word_of(code, i, "//") {
-            while i < code.len() && code.byte(i) != '\n' { i += 1 }
-            continue
-        }
-        if b == 'r' && (i == 0 || !is_word(code.byte(i - 1))) && raw_string_marks(code, i) is .Some(marks) {
-            let end = "\"${std.text.repeat("#", marks)}"
-            let body = i + 2 + marks
-            let .Some(past) = position_after(code, body, end) else { return false }
-            i = past
+        } else if word_of(code, i, "//") {
+            while i + step < code.len() && code.byte(i + step) != '\n' { step += 1 }
+        } else if b == 'r' && (i == 0 || !is_word(code.byte(i - 1))) && raw_string_marks(code, i) is .Some(marks) {
             last = '"'
-            continue
-        }
-        if b == '\'' {
-            i = after_character(code, i)
+            let past = position_after(code, i + 2 + marks, "\"${std.text.repeat("#", marks)}")
+            if past is .None { return Scan { is_code: filled(is_code, code.len()), unfinished: !broken } }
+            step = (past ?? i) - i
+        } else if b == '\'' {
             last = b
-            continue
-        }
-        if word_of(code, i, "\"\"\"") { inside.push(.TripleQuotes); i += 3; continue }
-        if b == '"' { inside.push(.Quotes) }
-        if b == '(' { inside.push(.Bracket { close: ')' }) }
-        if b == '[' { inside.push(.Bracket { close: ']' }) }
-        if b == '{' { inside.push(.Bracket { close: '}' }) }
-        if b == ')' || b == ']' || b == '}' {
-            let matches = match try inside.pop() {
-                .Ok(.Bracket { close }) => close == b
-                .Ok(.Hole) => b == '}'
-                _ => false
+            step = after_character(code, i) - i
+        } else if word_of(code, i, "\"\"\"") {
+            inside.push(.TripleQuotes)
+            step = 3
+        } else if b == '"' {
+            inside.push(.Quotes)
+        } else {
+            counts = true
+            if b == '(' { inside.push(.Bracket { close: ')' }) }
+            if b == '[' { inside.push(.Bracket { close: ']' }) }
+            if b == '{' { inside.push(.Bracket { close: '}' }) }
+            if b == ')' || b == ']' || b == '}' {
+                let matches = match top { .Some(.Bracket { close }) => close == b, .Some(.Hole) => b == '}', _ => false }
+                if matches { inside.truncate(inside.len() - 1) } else { broken = true }
             }
-            if !matches { return true }
+            if b != ' ' && b != '\n' && b != '\t' { last = b }
         }
-        if b != ' ' && b != '\n' && b != '\t' { last = b }
-        i += 1
+        for _ in 0..step { is_code.push(counts) }
+        i += step
     }
-    if !inside.is_empty() { return inside[inside.len() - 1] == .Quotes }
+    let open = !inside.is_empty() && inside[inside.len() - 1] != .Quotes
     // `let x =`, `a +`, `first,`
-    !(last == '=' || last == '+' || last == '*' || last == ',' || last == '&' || last == '|')
+    let expects = inside.is_empty() && (last == '=' || last == '+' || last == '*' || last == ',' || last == '&' || last == '|')
+    Scan { is_code, unfinished: !broken && (open || expects) }
+}
+
+/// `flags`, with `false` for everything after them.
+priv fn filled(flags: Vec<bool>, len: u64) -> Vec<bool> {
+    let out = flags.clone()
+    for _ in out.len()..len { out.push(false) }
+    out
 }
 
 priv fn word_of(text: str, at: u64, word: str) -> bool {

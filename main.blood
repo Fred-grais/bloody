@@ -3,21 +3,26 @@ namespace bloody
 pub const VERSION: str = "0.1.0"
 
 const USAGE: str = """
-usage: bloody console [DIR] [--env NAME] [--write | --sandbox]
+usage: bloody console [DIR] [OPTIONS]
+       bloody run FILE [DIR] [OPTIONS] [-- ARGS]
        bloody --help | --version
 
-An interactive console for the Blood project in DIR, or in the current folder.
-NAME is a table in the project's console.toml, `development` by default.
+`console` opens an interactive console for the Blood project in DIR, or in the current folder.
+`run` runs a file of Blood statements the same way, all or nothing if it doesn't compile.
+
+  --env NAME       use this table of the project's console.toml instead of `development`
 
 Outside development the database is read-only.
-  --write     allow changes, after confirming
-  --sandbox   allow changes, and undo them all at the end
+  --write          allow changes, after confirming
+  --confirm NAME   confirm in advance, by repeating the environment's name
+  --sandbox        allow changes, and undo them all at the end
 """
 
 /// What the command line asked for.
 @derive(Eq, Show)
 pub enum Command {
     Console { dir: str, options: bloody.console.Options },
+    Run { file: str, args: Vec<str>, dir: str, options: bloody.console.Options },
     /// Started by a console, not by people. See `guard/process.blood`.
     Guard(bloody.guard.Settings),
     Help,
@@ -28,7 +33,11 @@ pub enum Command {
 pub fn parse_command(args: [str]) -> Command {
     if args.len() == 0 { return .Help }
     match args[0] {
-        "console" => parse_console(args)
+        "console" => match parse_options(args[1..args.len()]) {
+            .Ok((dir, options)) => .Console { dir, options }
+            .Err(wrong) => .Unknown(wrong)
+        }
+        "run" => parse_run(args)
         "guard" => match bloody.guard.Settings.from_args(args[1..args.len()]) {
             .Some(settings) => .Guard(settings)
             .None => .Unknown("guard")
@@ -39,13 +48,30 @@ pub fn parse_command(args: [str]) -> Command {
     }
 }
 
-priv fn parse_console(args: [str]) -> Command {
+priv fn parse_run(args: [str]) -> Command {
+    // What follows `--` belongs to the script.
+    let end: u64 = 1
+    while end < args.len() && args[end] != "--" { end += 1 }
+    if end == 1 || args[1].starts_with("-") { return .Unknown("run without a file") }
+    let rest = if end < args.len() { args[end + 1..args.len()].to_vec() } else { [] }
+    match parse_options(args[2..end]) {
+        .Ok((dir, options)) => .Run { file: args[1].clone(), args: rest, dir, options }
+        .Err(wrong) => .Unknown(wrong)
+    }
+}
+
+/// The project's folder and the options, or the argument that makes no sense.
+priv fn parse_options(args: [str]) -> Result<(str, bloody.console.Options), str> {
     let dir: Option<str> = .None
     let options = bloody.console.Options {}
-    let i: u64 = 1
+    let i: u64 = 0
     while i < args.len() {
-        if args[i] == "--env" && options.environment is .None && i + 1 < args.len() {
+        let has_value = i + 1 < args.len()
+        if args[i] == "--env" && options.environment is .None && has_value {
             options.environment = .Some(args[i + 1].clone())
+            i += 2
+        } else if args[i] == "--confirm" && options.confirmed is .None && has_value {
+            options.confirmed = .Some(args[i + 1].clone())
             i += 2
         } else if (args[i] == "--write" || args[i] == "--sandbox") && options.mode is .None {
             options.mode = .Some(if args[i] == "--write" { .Write } else { .Sandbox })
@@ -54,16 +80,17 @@ priv fn parse_console(args: [str]) -> Command {
             dir = .Some(args[i].clone())
             i += 1
         } else {
-            return .Unknown(args[i].clone())
+            return .Err(args[i].clone())
         }
     }
-    .Console { dir: dir ?? ".", options }
+    .Ok((dir ?? ".", options))
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host, bloody.console.Termio } {
         match parse_command(std.os.args()) {
-            .Console { dir, options } => open_console(dir, options)?
+            .Console { dir, options } => open(dir, options, .None)?
+            .Run { file, args, dir, options } => open(dir, options, .Some((file, args)))?
             .Guard(settings) => provide { std.tasks.PoolTasks } { bloody.guard.run(settings) }
             .Help => { std.sys.Stdio.write_out("$USAGE\n")?; 0 }
             .Version => { std.sys.Stdio.write_out("bloody $VERSION\n")?; 0 }
@@ -72,7 +99,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     }
 }
 
-fn open_console(dir: str, options: bloody.console.Options) -> u8 needs {
+/// Open the project in `dir`: a console, or the script file and its arguments.
+fn open(dir: str, options: bloody.console.Options, script: Option<(str, Vec<str>)>) -> u8 needs {
     bloody.console.Termio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.sys.Unix
 } fails { std.sys.IoError, std.Malformed } {
     let start = try { std.sys.Fs.resolve(dir)? } catch {
@@ -84,10 +112,16 @@ fn open_console(dir: str, options: bloody.console.Options) -> u8 needs {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
         std.Malformed { at } => fail std.Malformed { at }
     }
+    let loaded: Option<bloody.console.Script> = .None
+    if script is .Some((file, args)) {
+        loaded = try { .Some(bloody.console.load_script(file, args, project)?) } catch {
+            e => { std.sys.Stdio.eprintln("bloody: ${e.explain(file)}"); return 1 }
+        }
+    }
     let .Some(cache) = cache_dir()? else { std.sys.Stdio.eprintln("bloody: set HOME or XDG_CACHE_HOME"); return 1 }
-    try { bloody.console.run(project, options, cache)?; 0 } catch {
+    try { bloody.console.run(project, options, loaded, cache)? } catch {
         bloody.console.EnvironmentError.NoDatabase => { std.sys.Stdio.eprintln("bloody: ${bloody.console.EnvironmentError.explain(.NoDatabase)}"); 1 }
-        bloody.console.NotConfirmed { .. } => { std.sys.Stdio.eprintln("bloody: not confirmed, so nothing was opened"); 1 }
+        bloody.console.NotConfirmed { .. } => { std.sys.Stdio.eprintln("bloody: not confirmed, so nothing was opened. Type the environment's name when asked, or give it with --confirm"); 1 }
         bloody.console.GuardError { .. } => 1
         bloody.console.EnvironmentError.NoFile => { std.sys.Stdio.eprintln("bloody: ${bloody.console.EnvironmentError.explain(.NoFile)}"); 1 }
         bloody.console.EnvironmentError.Unknown { name, known } => { std.sys.Stdio.eprintln("bloody: ${bloody.console.EnvironmentError.explain(.Unknown { name, known })}"); 1 }

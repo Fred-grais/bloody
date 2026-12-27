@@ -41,6 +41,25 @@ Lines never see the address. Outside `development` the database is read-only, un
 
 At the prompt, an entry continues on the next line while a bracket is open, the arrow keys edit and bring back earlier entries, and Ctrl-C stops a line that takes too long. Entries are remembered between sessions, except those that start with a space; `history = false` in an environment turns that off.
 
+### Scripts
+
+`bloody run` runs a file of statements with the same services and the same database rules:
+
+```text
+$ cat restock.bloody
+let left = reserve(2)?
+std.sys.Stdio.write_out("$left left\n")?
+$ bloody run restock.bloody examples/shop --env production
+1 left
+```
+
+- The whole file is compiled first, so a mistake on the last line means that nothing runs.
+- It runs in the project's folder, reads your input, and gets what follows `--` as `std.os.args()`.
+- It exits with 0, with 1 if it failed, or with N after `return N`.
+- A failure halfway doesn't undo what came before. Group changes with `sql.tx`, and try them with `--sandbox` first.
+- Without a terminal, `--write` needs `--confirm production`.
+- It can't declare functions yet. Inside the project, don't call it `.blood`: Blood would compile it as part of the project.
+
 **Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. Blood's own cryptography is unaudited, so think twice before using it on production ([safety](docs/safety.md)); see the [roadmap](docs/roadmap.md).
 
 ## Set up

@@ -9,13 +9,13 @@ import fcntl, os, re, select, signal, stat, struct, sys, time
 TIOCSWINSZ = 0x80087467 if sys.platform == "darwin" else 0x5414
 
 class Console:
-    def __init__(self, project, *args, columns=100, **env):
+    def __init__(self, project, *args, command="console", columns=100, **env):
         self.pid, self.fd = os.forkpty()
         if self.pid == 0:
             # A shell's background jobs ignore Ctrl-C, and so would everything we start.
             signal.signal(signal.SIGINT, signal.SIG_DFL)
             os.environ.update({"TERM": "xterm", **env})
-            os.execv(os.environ["BLOODY"], ["bloody", "console", project, *args])
+            os.execv(os.environ["BLOODY"], ["bloody", command, project, *args])
         fcntl.ioctl(self.fd, TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
         self.seen = ""
 
@@ -48,7 +48,7 @@ class Console:
         self.expect("> ")
         return before
 
-    def end(self, keys="\x04"):
+    def end(self, keys="\x04", status=0):
         self.type(keys)
         end = time.time() + 10
         while time.time() < end:
@@ -56,9 +56,9 @@ class Console:
                 if select.select([self.fd], [], [], 0.1)[0]: os.read(self.fd, 65536)
             except OSError:
                 pass
-            done, status = os.waitpid(self.pid, os.WNOHANG)
+            done, got = os.waitpid(self.pid, os.WNOHANG)
             if done:
-                assert os.waitstatus_to_exitcode(status) == 0, f"exit status {status}"
+                assert os.waitstatus_to_exitcode(got) == status, f"exit status {got}"
                 return
         sys.exit("test-terminal: the console didn't end")
 
@@ -139,5 +139,15 @@ def database(notes, _):
     c.run("count()", "=> ", 10)
     c.end()
 
-{"editing": editing, "stopping": stopping, "database": database}[sys.argv[1]](sys.argv[2], os.environ.get("XDG_STATE_HOME"))
+def script(shop, _):
+    """Ctrl-C stops a script, and the shell can tell."""
+    path = os.path.join(os.path.dirname(shop), "endless.bloody")
+    with open(path, "w") as f: f.write('std.sys.Stdio.write_out("started")?\nloop { if pen().cents == 0 { break } }\n')
+    c = Console(path, shop, command="run")
+    c.expect("started")
+    c.type(CTRL_C)
+    c.expect("stopped.", 5)
+    c.end("", status=130)
+
+{"editing": editing, "script": script, "stopping": stopping, "database": database}[sys.argv[1]](sys.argv[2], os.environ.get("XDG_STATE_HOME"))
 print(f"ok: terminal session, {sys.argv[1]}")
