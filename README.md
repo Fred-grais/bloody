@@ -58,7 +58,8 @@ $ bloody run restock.bloody examples/shop --env production
 - It exits with 0, with 1 if it failed, or with N after `return N`.
 - A failure halfway doesn't undo what came before. Group changes with `sql.tx`, and try them with `--sandbox` first.
 - Without a terminal, `--write` needs `--confirm production`.
-- It can't declare functions yet. Inside the project, don't call it `.blood`: Blood would compile it as part of the project.
+- It can declare functions, types and constants, anywhere outside brackets. As in any Blood code, a function says what it `needs` and `fails` with; only the statements do without.
+- Inside the project, don't call it `.blood`: Blood would compile it as part of the project.
 
 **Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. Blood's own cryptography is unaudited, so think twice before using it on production ([safety](docs/safety.md)); see the [roadmap](docs/roadmap.md).
 

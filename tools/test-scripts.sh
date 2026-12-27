@@ -54,6 +54,53 @@ let _ = log_visit("visits.txt")
 
 let b = totl(pen(), 1)
 IN
+  script functions.bloody <<'IN'
+// Declarations can come before, between and after the statements.
+const PEOPLE: [str; 2] = ["ada", "bob"]
+
+/// Doc comments and attributes stay with what they describe.
+@derive(
+    Copy, Show
+)
+struct Order { count: u64 }
+
+let orders = [Order { count: 1 }, Order { count: 2 }]
+for i in 0..PEOPLE.len() { greet(PEOPLE[i], orders[i])? }
+let type_name = "fn not_a_function() {}"
+std.sys.Stdio.write_out("$type_name\n")?
+
+fn greet(name: str, order: Order)
+    needs { shop.Mailer, std.sys.Stdio }
+    fails { shop.OutOfStock, std.sys.IoError }
+{
+    let left = reserve(order.count)?
+    // The project's names are completed here too.
+    std.sys.Stdio.write_out("$order: ${price(order)}, $left left, ${welcome(name)}\n")?
+}
+fn price(order: Order) -> u64 { total(pen(), order.count) }
+greet("eve", Order { count: 9 })?
+IN
+  script wrong-function.bloody <<'IN'
+std.sys.Stdio.write_out("${twice(2)}\n")?
+
+fn twice(n: u64) -> u64 {
+    n * "2"
+}
+IN
+  script main.bloody <<'IN'
+fn main() {}
+IN
+  script undeclared-failure.bloody <<'IN'
+fn left() -> u64 { reserve(9) }
+let _ = left()
+IN
+  script crash-in-function.bloody <<'IN'
+let _ = first([])
+
+fn first(numbers: Vec<u64>) -> u64 {
+    numbers[0]
+}
+IN
   script crash.bloody <<'IN'
 let prices: Vec<u64> = []
 std.sys.Stdio.write_out("${prices[pen().cents]}")?

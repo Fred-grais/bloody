@@ -161,12 +161,16 @@ pub fn run(project: Project, options: Options, script: Option<Script>, cache: st
 priv fn run_script(mut s: Session, mut guard: Option<std.sys.IoChild>, interrupts: Option<std.sys.SignalWatcher>, script: Script) -> u8 needs {
     std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio
 } fails { std.sys.IoError } {
-    if build_line(mut s, interrupts, Draft { code: script.code.clone(), script: .Some(script.file.clone()) })? is .None { return 1 }
+    let .Some(built) = build_line(mut s, interrupts, Draft { code: script.code.clone(), script: .Some(script.file.clone()) })? else { return 1 }
     if was_interrupted(interrupts) { return 130 }
     match launch(s, script.args)? {
         .Done { status } => {
             if status == CRASHED {
-                std.sys.Stdio.eprintln("note: line N of $ENTRY_DIR/entry.blood is line N - ${FIRST_LINE - 1} of ${script.file}")
+                let functions = match built.declarations_line() {
+                    .Some(start) => ", or N - ${start - 1} when N is at least $start"
+                    .None => ""
+                }
+                std.sys.Stdio.eprintln("note: line N of $ENTRY_DIR/entry.blood is line N - ${FIRST_LINE - 1} of ${script.file}$functions")
             }
             status
         }

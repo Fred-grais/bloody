@@ -92,7 +92,7 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 
 ## Scripts
 
-`bloody run` opens the same session as a console, compiles the file as one entry (`Draft.script_source`), and runs it once. It differs from a line in three ways: the value isn't printed, it gets our standard input, and an unqualified name is completed only where the compiler reports it, since the same name can be a variable further on.
+`bloody run` opens the same session as a console, compiles the file as one entry (`Draft.script_source`), and runs it once. Declarations go to the top level of the generated file and statements into its `main` (`split_script`); each part keeps an empty line for every line of the other, so that errors can point into the script. A script differs from a line in three ways: the value isn't printed, it gets our standard input, and an unqualified name is completed only where the compiler reports it, since the same name can be a variable further on.
 
 ## Ctrl-C
 

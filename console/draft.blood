@@ -156,7 +156,18 @@ priv fn Draft.script_source(d: Draft) -> str {
     let failures = d.all_failures()
     let opens = if failures.is_empty() { "" } else { "try {" }
     let closes = if failures.is_empty() { "" } else { "} catch {\n${d.failure_arms()}}" }
-    "namespace bloody_entry\n\npub fn main() -> u8 { let bloody_status: u8 = 1; provide { ${d.host()} } {\n$opens ${d.wires()}\nlet _ =\n{\n${d.code}\n}\nbloody_status = 0\n} $closes\n}\nbloody_status }\n"
+    let parts = split_script(d.code)
+    let program = "namespace bloody_entry\n\npub fn main() -> u8 { let bloody_status: u8 = 1; provide { ${d.host()} } {\n$opens ${d.wires()}\nlet _ =\n{\n${parts.statements}\n}\nbloody_status = 0\n} $closes\n}\nbloody_status }\n"
+    if parts.declares { "$program${parts.declarations}\n" } else { program }
+}
+
+/// The line of the generated file where a script's declarations start, if it has any.
+pub fn Draft.declarations_line(d: Draft) -> Option<u64> {
+    if d.script is .None { return .None }
+    let parts = split_script(d.code)
+    if !parts.declares { return .None }
+    let ahead = d.source().split("\n").len() - parts.declarations.split("\n").len()
+    .Some(ahead)
 }
 
 /// A draft that answers the first of `diagnostics`, or `.None` if only the user can fix it.
@@ -164,6 +175,8 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
     if diagnostics.is_empty() { return .None }
     let said = diagnostics[0].clone()
     let next = d.clone()
+    // A declaration says itself what it needs and how it can fail. Only names can be completed.
+    if position(said, d) is .Some(at) && at.declared && diagnostic_code(said) != "unbound_name" { return .None }
     // Changing the input can't repair a service; only a failure to start it can be declared.
     // An incomplete `catch` is reported on the same line, but is about the code.
     let starting = d.wired && entry_line(said) == SERVICES_LINE && diagnostic_code(said) != "non_exhaustive_match"
@@ -174,7 +187,7 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
         "unbound_name" => {
             let .Some(full) = suggested_name(said, package) else { return .None }
             next.code = if d.script is .Some(_) {
-                let .Some(at) = position(said) else { return .None }
+                let .Some(at) = position(said, d) else { return .None }
                 qualify_once(d.code, at.offset(d.code), full.name, full.path)
             } else {
                 qualify(d.code, full.name, full.path)
@@ -190,7 +203,7 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
                 .None => before(said, " not handled here") ?? ""
             }
             if raised is .Some(_) {
-                match mark_call(said, d.code) {
+                match mark_call(said, d) {
                     .Some(code) => { next.code = code }
                     .None => {
                         if d.script is .Some(_) { return .None }
@@ -247,8 +260,9 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
 }
 
 /// `code` with `?` after the call that `said` reports as failing.
-priv fn mark_call(said: str, code: str) -> Option<str> {
-    let .Some(at) = position(said) else { return .None }
+priv fn mark_call(said: str, d: Draft) -> Option<str> {
+    let code = d.code
+    let .Some(at) = position(said, d) else { return .None }
     let .Some(callee) = after(said, "`") else { return .None }
     let path = (before(callee, "`") ?? "").split(".")
     if path.is_empty() { return .None }
@@ -278,10 +292,15 @@ priv fn call_end(code: str, from: u64) -> Option<u64> {
 
 /// A place in the input: `line` counts from 0, `column` from 1.
 @derive(Copy)
-priv struct Position { line: u64, column: u64 }
+priv struct Position {
+    line: u64,
+    column: u64,
+    /// In one of a script's declarations.
+    declared: bool,
+}
 
 /// Where in the input a diagnostic points, if it points there.
-priv fn position(said: str) -> Option<Position> {
+priv fn position(said: str, d: Draft) -> Option<Position> {
     let first = before(said, "\n") ?? said.clone()
     let .Some(rest) = after(first, "$ENTRY_DIR/entry.blood:") else { return .None }
     let numbers = (before(rest, " ") ?? rest).split(":")
@@ -289,7 +308,8 @@ priv fn position(said: str) -> Option<Position> {
     let line = std.num.parse_u64(numbers[0]) ?? 0
     let column = std.num.parse_u64(numbers[1]) ?? 0
     if line < FIRST_LINE || column == 0 { return .None }
-    .Some(Position { line: line - FIRST_LINE, column })
+    if d.declarations_line() is .Some(start) && line >= start { return .Some(Position { line: line - start, column, declared: true }) }
+    .Some(Position { line: line - FIRST_LINE, column, declared: false })
 }
 
 /// The place in bytes from the start of `code`, or its length if it lies outside.
@@ -392,6 +412,9 @@ priv fn entry_line(said: str) -> u64 {
 /// `said` for a person: the message, then the input with a caret under the problem. An error in
 /// the project's own files is shown as the compiler wrote it.
 pub fn explain(said: str, d: Draft) -> str {
+    if d.script is .Some(file) && said.contains("$ENTRY_DIR.main (first declared at") {
+        return "error: $file: a script can't declare `main`. Its statements are what runs: put the body of `main` outside any function"
+    }
     if said.contains("unsupported construct: layer_step") {
         return "error: a layer in $ENVIRONMENT_FILE calls a service that can fail directly in a `let`, which Blood can't compile yet. Move that call into a function"
     }
@@ -425,10 +448,14 @@ pub fn explain(said: str, d: Draft) -> str {
         ""
     }
     let out = "error: $source$message"
-    if position(said) is .Some(at) {
+    if position(said, d) is .Some(at) {
         let lines = d.code.lines()
         if at.line < lines.len() {
-            if d.script is .Some(file) { out = "error: $file:${at.line + 1}: $source$message" }
+            if d.script is .Some(file) {
+                // Their own names, as the script spells them.
+                message = message.replace("$ENTRY_DIR.", "")
+                out = "error: $file:${at.line + 1}: $source$message"
+            }
             out.push("\n  ${lines[at.line]}\n  ")
             for _ in 1..at.column { out.push(" ") }
             out.push("^")

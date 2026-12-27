@@ -15,6 +15,8 @@ priv enum Inside {
 pub struct Scan {
     /// For each byte, whether it is code, rather than text or a comment. Code inside `"${...}"` is.
     pub is_code: Vec<bool>,
+    /// For each byte, whether it is outside all brackets and strings.
+    pub is_top: Vec<bool>,
     /// Another line could make the code valid.
     pub unfinished: bool,
 }
@@ -25,6 +27,7 @@ pub fn is_complete(code: str) -> bool { !scan(code).unfinished }
 
 pub fn scan(code: str) -> Scan {
     let is_code: Vec<bool> = []
+    let is_top: Vec<bool> = []
     let inside: Vec<Inside> = []
     // Nothing that follows can repair it.
     let broken = false
@@ -58,7 +61,7 @@ pub fn scan(code: str) -> Scan {
         } else if b == 'r' && (i == 0 || !is_word(code.byte(i - 1))) && raw_string_marks(code, i) is .Some(marks) {
             last = '"'
             let past = position_after(code, i + 2 + marks, "\"${std.text.repeat("#", marks)}")
-            if past is .None { return Scan { is_code: filled(is_code, code.len()), unfinished: !broken } }
+            if past is .None { return Scan { is_code: filled(is_code, code.len()), is_top: filled(is_top, code.len()), unfinished: !broken } }
             step = (past ?? i) - i
         } else if b == '\'' {
             last = b
@@ -79,13 +82,17 @@ pub fn scan(code: str) -> Scan {
             }
             if b != ' ' && b != '\n' && b != '\t' { last = b }
         }
-        for _ in 0..step { is_code.push(counts) }
+        // A raw string is a single step, and only its start can be at the top.
+        for k in 0..step {
+            is_code.push(counts)
+            is_top.push(top is .None && k == 0)
+        }
         i += step
     }
     let open = !inside.is_empty() && inside[inside.len() - 1] != .Quotes
     // `let x =`, `a +`, `first,`
     let expects = inside.is_empty() && (last == '=' || last == '+' || last == '*' || last == ',' || last == '&' || last == '|')
-    Scan { is_code, unfinished: !broken && (open || expects) }
+    Scan { is_code, is_top, unfinished: !broken && (open || expects) }
 }
 
 /// `flags`, with `false` for everything after them.

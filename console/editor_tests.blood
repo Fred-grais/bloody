@@ -134,3 +134,10 @@ test "a scan tells code from text and comments" {
 test "a scan covers all of a string that never ends" {
     for code in ["r\"abc", "\"abc", "\"\"\"abc", "\"a\\"] { assert scan(code).is_code.len() >= code.len() }
 }
+
+test "a script is split without moving a line" {
+    let p = split_script("let a = f(\n1)\n@x\nfn f(n: u64)\n  fails { E }\n{\n}\ntype = 2\n// fn no\nlet s = \"\"\"\nfn no() {}\n\"\"\"")
+    assert p.statements == "let a = f(\n1)\n\n\n\n\n\ntype = 2\n// fn no\nlet s = \"\"\"\nfn no() {}\n\"\"\""
+    assert p.declarations == "\n\n@x\nfn f(n: u64)\n  fails { E }\n{\n}\n\n\n\n\n"
+    assert !split_script("let fn_count = 1").declares
+}

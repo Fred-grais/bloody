@@ -10,7 +10,7 @@ Each step should be usable or should settle a question. Tick items as they land.
 - [x] **3. The project's environment.** `console.toml` lists the services the console provides, per environment; `--env NAME` picks one. The sample shop's own service and a SQLite database both work. Lines that use no service, or only a light one, take 0.15 to 0.7 s. Lines that use SQLite take 1.4 to 2.4 s, more than the 0.5 s we aimed for, and only the bridge would fix that; PostgreSQL and HTTP drivers compile in about 0.5 s, but neither has been used from the console yet.
 - [x] **4. Session variables.** `let` lasts until the console closes, and a line that fails or crashes leaves variables as they were. Lines that use C code from the project itself can't use variables.
 - [x] **5. PostgreSQL and safety.** A guard process holds the connection. Outside development the database is read-only unless `--write` or `--sandbox` is given. Tested against PostgreSQL 17 without TLS. What is left is under "Not done" in `safety.md`.
-- [x] **6. Scripts.** `bloody run FILE --env NAME` runs a file of statements in the same environment. Functions in a script are left for later.
+- [x] **6. Scripts.** `bloody run FILE --env NAME` runs a file of statements in the same environment. A script can declare functions and types of its own.
 - [x] **7. Comfort.** Multi-line entries, line editing, history, and Ctrl-C stopping a line without closing the console.
 - [ ] **8. Completion**, and Ctrl-R to search the history.
 

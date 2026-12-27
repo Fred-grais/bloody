@@ -18,6 +18,29 @@ error: broken.bloody:3: totl is not bound; did you mean shop.total?
   let b = totl(pen(), 1)
           ^
 status 1
+# functions.bloody
+Order { count: 1 }: 250, 2 left, not sent to ada: Welcome!
+Order { count: 2 }: 500, 1 left, not sent to bob: Welcome!
+fn not_a_function() {}
+failed: shop.OutOfStock
+status 1
+# wrong-function.bloody
+error: wrong-function.bloody:4: expected `u64`, found `str`
+      n * "2"
+      ^
+status 1
+# main.bloody
+error: main.bloody: a script can't declare `main`. Its statements are what runs: put the body of `main` outside any function
+status 1
+# undeclared-failure.bloody
+error: undeclared-failure.bloody:1: `shop.reserve` raises `shop.OutOfStock`, which is not handled here — write `try ...`, or handle them with `catch`
+  fn left() -> u64 { shop.reserve(9) }
+                     ^
+status 1
+# crash-in-function.bloody
+blood trap: bounds_check in shop:bloody_entry.first at bloody_entry/entry.blood:21: index 0 out of bounds for len 0
+note: line N of bloody_entry/entry.blood is line N - 6 of crash-in-function.bloody, or N - 17 when N is at least 18
+status 101
 # crash.bloody
 blood trap: bounds_check in shop:bloody_entry.main at bloody_entry/entry.blood:8: index 250 out of bounds for len 0
 note: line N of bloody_entry/entry.blood is line N - 6 of crash.bloody

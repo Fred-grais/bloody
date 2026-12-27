@@ -24,6 +24,86 @@ pub fn ScriptError.explain(e: ScriptError, file: str) -> str {
     }
 }
 
+/// A script's declarations and its statements. Each has as many lines as the script, with those of
+/// the other left empty, so that line numbers still mean the same.
+@derive(Eq, Show)
+pub struct Parts {
+    pub declarations: str,
+    pub statements: str,
+    pub declares: bool,
+}
+
+/// Split a script. Declarations start on a line of their own, outside brackets.
+pub fn split_script(code: str) -> Parts {
+    let s = scan(code)
+    let parts = Parts { declarations: "", statements: "", declares: false }
+    // Attributes and documentation, until we know what they belong to.
+    let pending = ""
+    let declaring = false
+    let start: u64 = 0
+    while start < code.len() {
+        let end = line_end(code, start)
+        let line = code[start..end].clone()
+        let first = line.trim()
+        let blank = if end < code.len() { "\n" } else { "" }
+        if !declaring && s.is_top[start] {
+            if is_declaration(first) {
+                declaring = true
+            } else if pending.is_empty() && (first.starts_with("@") || first.starts_with("///")) {
+                pending = "\n"
+            } else if !first.is_empty() && !first.starts_with("@") && !first.starts_with("//") {
+                // They belong to nothing. The compiler will say so.
+                pending = ""
+            }
+        }
+        if declaring || !pending.is_empty() {
+            parts.declares = true
+            parts.declarations.push("$line$blank")
+            parts.statements.push(blank)
+        } else {
+            parts.declarations.push(blank)
+            parts.statements.push("$line$blank")
+        }
+        let closed = end >= code.len() || s.is_top[end]
+        if declaring && closed && !continues(code, s, start, end) {
+            declaring = false
+            pending = ""
+        }
+        start = end + 1
+    }
+    parts
+}
+
+priv fn is_declaration(line: str) -> bool {
+    let words = line.split(" ")
+    let i: u64 = 0
+    while i < words.len() && (words[i] == "pub" || words[i] == "priv" || words[i] == "linear" || words[i] == "shareable" || words[i] == "extern") { i += 1 }
+    // Two words in a row can't start a statement, so a variable called `type` is safe.
+    if i + 1 >= words.len() || words[i + 1].is_empty() || !is_word(words[i + 1].byte(0)) { return false }
+    for kind in ["fn", "struct", "enum", "const", "type", "impl", "service", "layer"] {
+        if words[i] == kind { return true }
+    }
+    false
+}
+
+/// Whether the declaration whose line is `start..end` goes on after it, as when its body opens on
+/// the next line.
+priv fn continues(code: str, s: Scan, start: u64, end: u64) -> bool {
+    let last: u8 = ' '
+    for i in start..end {
+        if s.is_code[i] && code.byte(i) != ' ' { last = code.byte(i) }
+    }
+    if last == '=' || last == ',' || last == '|' { return true }
+    let i = end
+    while i < code.len() {
+        if word_of(code, i, "//") { i = line_end(code, i) } else if code.byte(i) == ' ' || code.byte(i) == '\n' || code.byte(i) == '\t' { i += 1 } else { break }
+    }
+    for next in ["{", "needs ", "needs{", "fails ", "fails{", "requires ", "ensures ", "->", "="] {
+        if word_of(code, i, next) { return true }
+    }
+    false
+}
+
 pub fn load_script(file: str, args: Vec<str>, project: Project) -> Script needs { std.sys.Fs } fails { ScriptError } {
     let (path, code) = try { (std.sys.Fs.resolve(file)?, std.sys.Fs.read_text(file)?) } catch {
         std.sys.IoError { .. } | std.Malformed { .. } => fail .Unreadable
