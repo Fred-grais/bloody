@@ -1,0 +1,30 @@
+/// Small text helpers for reading compiler messages.
+namespace bloody.console
+
+/// What follows the first `mark` in `s`.
+priv fn after(s: str, mark: str) -> Option<str> {
+    let at = s.find(mark) ?? s.len()
+    if at == s.len() { return .None }
+    .Some(s[at + mark.len()..s.len()].clone())
+}
+
+/// What precedes the first `mark` in `s`.
+priv fn before(s: str, mark: str) -> Option<str> {
+    let at = s.find(mark) ?? s.len()
+    if at == s.len() { return .None }
+    .Some(s[0..at].clone())
+}
+
+/// Every `quoted` name in `s`.
+priv fn backticked(s: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let parts = s.split("`")
+    for i in 0..parts.len() {
+        if i % 2 == 1 && i + 1 < parts.len() { names.push(parts[i].clone()) }
+    }
+    names
+}
+
+priv fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}

@@ -1,8 +1,8 @@
 # bloody
 
-An interactive console for Blood projects, in the spirit of `rails console`: type Blood code, have it run against your project's own modules and a real database, in development and in production.
+A generic interactive console for Blood projects, in the spirit of `rails console`: type Blood code and have it run with your whole application in reach, in development and in production. The database is one service among others; don't let it shape everything.
 
-Status: no console yet. `main.blood` parses `--help` and `--version`, and `bridge/` lets compiled entries use a database held by another process. Pick work from `docs/roadmap.md`.
+Status: `bloody console` evaluates one line at a time (`console/`). It keeps no variables and can't provide a project's services yet. `bridge/` lets compiled entries use a database held by another process, but isn't connected to the console. Pick work from `docs/roadmap.md`.
 
 "Blood" here is Anomaly's language ([anomalyco/blood](https://github.com/anomalyco/blood), blood-lang.org). `jkindrix/blood` is an unrelated language with the same name; ignore its docs and syntax.
 
@@ -21,7 +21,8 @@ Blood is newer than most training data and breaks compatibility between releases
 |---|---|
 | Install the pinned toolchain, Clang and the skill | `sh tools/setup.sh` |
 | Inner loop | `blood test` |
-| Run | `blood run -- --help` |
+| Try the console on the sample project | `blood run -- console examples/shop` |
+| Test a whole console session | `sh tools/test-console.sh` |
 | Time a changed entry; run after touching `bridge/` | `sh tools/time-entry.sh` |
 | Finish gate, required before calling work done | `sh tools/check.sh` |
 
@@ -38,6 +39,7 @@ Blood is newer than most training data and breaks compatibility between releases
 ## Rules
 
 - Never link a database driver into the code compiled for each entry. It turns a 0.2 s entry into a 9 s one (ADR 0001).
+- Never run a line more than once. Retry only code the compiler refused.
 - Never re-run earlier entries to rebuild state. They may have written to a real database.
 - Never print, log or store a database URL or password, including in history files and error messages.
 - Tests use `sql.sqlite.Memory`, `sql.Recorder` or a disposable database, never one named by the developer's environment.

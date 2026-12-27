@@ -1,0 +1,45 @@
+namespace shop
+
+@derive(Show)
+pub struct Item {
+    pub name: str,
+    pub cents: u64,
+}
+
+@derive(Copy, Show)
+pub struct OutOfStock {
+    pub wanted: u64,
+}
+
+/// Deliberately has no `Show`.
+pub struct Receipt {
+    pub total: u64,
+}
+
+pub fn pen() -> Item { Item { name: "pen", cents: 250 } }
+
+pub fn total(item: Item, count: u64) -> u64 { item.cents * count }
+
+pub fn reserve(count: u64) -> u64 fails { OutOfStock } {
+    if count > 3 { fail OutOfStock { wanted: count } }
+    3 - count
+}
+
+pub fn order(count: u64) -> u64 fails { OutOfStock, std.NotFound } {
+    if count == 0 { fail std.NotFound {} }
+    reserve(count)?
+}
+
+pub fn receipt() -> Receipt { Receipt { total: 250 } }
+
+/// Appends to a file, so running it twice by mistake would show.
+pub fn log_visit(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "visit\n")?
+    std.sys.Fs.size(fd)?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("A pen costs ${pen().cents} cents\n")?
+}

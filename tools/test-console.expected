@@ -1,0 +1,25 @@
+=> 500
+=> 750
+=> Item { name: pen, cents: 250 }
+=> Item { name: cap, cents: 1 }
+=> pens
+=> 3
+=> [1.5, 2.5]
+=> dear
+=> 2
+failed: OutOfStock { wanted: 9 }
+=> 3
+blood failure: shop.OutOfStock
+=> (shop.Receipt, which has no Show)
+=> 6
+=> 12
+error: expected `u64`, found `str`
+  shop.total(shop.pen(), "x")
+                         ^
+error: totl is not bound; did you mean shop.total?
+=> 500
+=> 751
+=> 25
+error: unclosed delimiter (missing `)`)
+blood trap: integer_overflow in shop:shop.total at main.blood:21
+error: the console can't keep variables yet. Use a block: { let x = 1u64; x + 1 }

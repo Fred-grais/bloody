@@ -10,6 +10,9 @@ Surprises met in this project that the official guide doesn't make obvious. Chec
 - **`std.hot.box_take` traps on a type mismatch.** `try_box_take` returns `.None` instead.
 - **A `linear` struct can't be captured by `fork`**, even read-only. Keep the pieces a task needs in separate locals.
 - **A layer's `let` can't share a name with one of its operations.** The error is `duplicate member`.
+- **Only a function named `main`, or a `test`, may provide `std.sys.Host`**, whatever `blood build ENTRY` is given.
+- **A checkout can't contain symbolic links** to manifests. Copy instead.
+- **`catch { e => ... }` can only print `e` when one error type is possible.** With several, name each.
 
 ## Upgrading the toolchain
 

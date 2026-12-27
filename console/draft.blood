@@ -1,0 +1,260 @@
+/// Turning a line of input into a program, and improving it when the compiler refuses it.
+///
+/// Refused code never runs, so a draft can be revised and compiled again without any risk of
+/// repeating a side effect.
+namespace bloody.console
+
+/// Where the generated file goes, relative to the package.
+pub const ENTRY_DIR: str = "bloody_entry"
+
+/// The line of the generated file that holds the first line of input.
+const FIRST_LINE: u64 = 7
+
+/// One way of compiling a line of input.
+@derive(Eq, Show)
+pub struct Draft {
+    pub code: str,
+    /// Type to give the value, for literals that have none.
+    pub guess: Option<str> = .None,
+    /// Put `?` after the whole expression, when we can't tell which call in it fails.
+    pub propagate: bool = false,
+    /// Error types the code can fail with.
+    pub failures: Vec<str> = [],
+    /// False once we know the only failure can't be printed.
+    pub show_failure: bool = true,
+    /// The value's type, once we know it can't be printed.
+    pub unprintable: Option<str> = .None,
+}
+
+pub fn Draft.source(d: Draft) -> str {
+    // `catch` can only print an error when there is a single type of it.
+    let catches = d.failures.len() == 1 && d.show_failure
+    let fails = if d.failures.is_empty() || catches { "" } else { " fails { ${std.text.join(d.failures, ", ")} }" }
+    let opens = if catches { "try {" } else { "" }
+    let closes = if catches { "} catch { e => std.sys.Stdio.eprintln(\"failed: $$e\") }" } else { "" }
+    let mark = if d.propagate { "?" } else { "" }
+    let target = match d.guess { .Some(t) => "v: $t", .None => if d.unprintable is .Some(_) { "_" } else { "v" } }
+    let shown = match d.unprintable { .Some(t) => "($t, which has no Show)", .None => "$$v" }
+    "namespace bloody_entry\n\npub fn main()$fails { provide { std.sys.Host } {\n$opens\nlet $target =\n(\n${d.code}\n)$mark\nlet _ = try std.sys.Stdio.write_out(\"=> $shown\\n\")\n$closes\n} }\n"
+}
+
+/// A draft that answers the first of `diagnostics`, or `.None` if only the user can fix it.
+pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Draft> {
+    if diagnostics.is_empty() { return .None }
+    let said = diagnostics[0].clone()
+    let next = d.clone()
+    match diagnostic_code(said) {
+        "unbound_name" => {
+            let .Some(full) = suggested_name(said, package) else { return .None }
+            next.code = qualify(d.code, full.name, full.path)
+        }
+        "unhandled_failure" => {
+            let raised = after(said, " raises ")
+            let named = match raised {
+                .Some(rest) => before(rest, ", which ") ?? rest.clone()
+                .None => before(said, " not handled here") ?? ""
+            }
+            if raised is .Some(_) {
+                match mark_call(said, d.code) {
+                    .Some(code) => { next.code = code }
+                    .None => { next.propagate = true }
+                }
+            }
+            for name in backticked(named) {
+                if !next.failures.contains(name) { next.failures.push(name.clone()) }
+            }
+        }
+        "trait_impl" => {
+            let .Some(rest) = after(said, "no impl of `std.Show` for `") else { return .None }
+            let .Some(name) = before(rest, "`") else { return .None }
+            if d.show_failure && d.failures.contains(name) { next.show_failure = false } else { next.unprintable = .Some(name) }
+        }
+        "untyped_literal" => {
+            if d.guess is .None { next.guess = .Some(guess_type(d.code)) }
+        }
+        _ => {}
+    }
+    if next == d { .None } else { .Some(next) }
+}
+
+/// `code` with `?` after the call that `said` reports as failing.
+priv fn mark_call(said: str, code: str) -> Option<str> {
+    let .Some(at) = position(said) else { return .None }
+    let .Some(callee) = after(said, "`") else { return .None }
+    let path = (before(callee, "`") ?? "").split(".")
+    if path.is_empty() { return .None }
+    let name = path[path.len() - 1].clone()
+    // The offset of the reported place, then of the callee's name: in `a().b()` both calls start
+    // at `a`.
+    let i: u64 = at.column - 1
+    let lines = code.lines()
+    if at.line >= lines.len() { return .None }
+    for k in 0..at.line { i += lines[k].len() + 1 }
+    while i < code.len() && !(word_at(code, i, name) && (i == 0 || !is_word(code.byte(i - 1)))) { i += 1 }
+    let .Some(end) = call_end(code, i + name.len()) else { return .None }
+    if end < code.len() && code.byte(end) == '?' { return .None }
+    .Some("${code[0..end]}?${code[end..code.len()]}")
+}
+
+/// Where the call whose arguments open at or after `from` ends.
+priv fn call_end(code: str, from: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let quoted = false
+    let i = from
+    while i < code.len() {
+        let b = code.byte(i)
+        if quoted && b == '\\' {
+            i += 2
+            continue
+        }
+        if b == '"' { quoted = !quoted }
+        if !quoted && b == '(' { depth += 1 }
+        if !quoted && b == ')' {
+            if depth <= 1 { return if depth == 1 { .Some(i + 1) } else { .None } }
+            depth -= 1
+        }
+        i += 1
+    }
+    .None
+}
+
+/// A place in the input: `line` counts from 0, `column` from 1.
+@derive(Copy)
+priv struct Position { line: u64, column: u64 }
+
+/// Where in the input a diagnostic points, if it points there.
+priv fn position(said: str) -> Option<Position> {
+    let first = before(said, "\n") ?? said.clone()
+    let .Some(rest) = after(first, "$ENTRY_DIR/entry.blood:") else { return .None }
+    let numbers = (before(rest, " ") ?? rest).split(":")
+    if numbers.len() < 2 { return .None }
+    let line = std.num.parse_u64(numbers[0]) ?? 0
+    let column = std.num.parse_u64(numbers[1]) ?? 0
+    if line < FIRST_LINE || column == 0 { return .None }
+    .Some(Position { line: line - FIRST_LINE, column })
+}
+
+/// The code in `[check] rejected CODE: message`.
+pub fn diagnostic_code(said: str) -> str {
+    before(after(said, "rejected ") ?? "", ":") ?? ""
+}
+
+priv struct Suggestion { name: str, path: str }
+
+/// The unknown name and its path in the project, if the compiler suggests exactly that name.
+/// A near miss doesn't count: running a different function than the one typed could do harm.
+priv fn suggested_name(said: str, package: str) -> Option<Suggestion> {
+    let .Some(rest) = after(said, "unbound_name: ") else { return .None }
+    let .Some(name) = before(rest, " is not bound") else { return .None }
+    let .Some(tail) = after(rest, "did you mean ") else { return .None }
+    let path = "$package.$name"
+    for option in (before(tail, "?") ?? "").replace(", ", " or ").split(" or ") {
+        if option.trim() == path { return .Some(Suggestion { name, path }) }
+    }
+    .None
+}
+
+/// Replace the bare name `name` with `path`, leaving quoted text, longer names, members
+/// (`x.name`) and field labels (`name: 1`) alone. Code inside `"${...}"` is code, not text.
+pub fn qualify(code: str, name: str, path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let quoted = false
+    // For each `${` we are inside, how many `{` are open within it.
+    let holes: Vec<u64> = []
+    let i: u64 = 0
+    while i < code.len() {
+        let b = code.byte(i)
+        let pair = i + 1 < code.len()
+        if quoted && pair && (b == '\\' || (b == '$' && code.byte(i + 1) != '{')) {
+            // An escape, `$$`, or `$name`, which can only be a local.
+            out.push_byte(b)
+            out.push_byte(code.byte(i + 1))
+            i += 2
+            continue
+        }
+        if quoted && pair && b == '$' {
+            holes.push(0)
+            quoted = false
+            out.push_byte(b)
+            out.push_byte(code.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == '"' {
+            quoted = !quoted
+        } else if !quoted && !holes.is_empty() {
+            let last = holes.len() - 1
+            if b == '{' { holes[last] += 1 }
+            if b == '}' {
+                if holes[last] == 0 {
+                    let _ = holes.pop() ?? 0
+                    quoted = true
+                } else {
+                    holes[last] -= 1
+                }
+            }
+        }
+        let starts = !quoted && (i == 0 || !(is_word(code.byte(i - 1)) || code.byte(i - 1) == '.'))
+        if starts && word_at(code, i, name) && !is_label(code, i + name.len()) {
+            out.push_str(path)
+            i += name.len()
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() ?? code.clone()
+}
+
+priv fn word_at(code: str, at: u64, name: str) -> bool {
+    let end = at + name.len()
+    if end > code.len() { return false }
+    for k in 0..name.len() {
+        if code.byte(at + k) != name.byte(k) { return false }
+    }
+    end == code.len() || !is_word(code.byte(end))
+}
+
+priv fn is_label(code: str, from: u64) -> bool {
+    let i = from
+    while i < code.len() && code.byte(i) == ' ' { i += 1 }
+    i < code.len() && code.byte(i) == ':'
+}
+
+/// A type for code made only of bare literals: `1 + 2`, `[1.5, 2.5]`.
+priv fn guess_type(code: str) -> str {
+    let number = if has_decimal_point(code) { "f64" } else { "i64" }
+    if code.trim().starts_with("[") { "Vec<$number>" } else { number }
+}
+
+priv fn has_decimal_point(code: str) -> bool {
+    for i in 1..code.len() {
+        if i + 1 < code.len() && code.byte(i) == '.' && is_digit(code.byte(i - 1)) && is_digit(code.byte(i + 1)) { return true }
+    }
+    false
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// `said` for a person: the message, then the input with a caret under the problem. An error in
+/// the project's own files is shown as the compiler wrote it.
+pub fn explain(said: str, d: Draft) -> str {
+    let first = before(said, "\n") ?? said.clone()
+    if !first.contains("$ENTRY_DIR/entry.blood:") { return said.clone() }
+    let message = before(first, " (bloody_entry") ?? first.clone()
+    message = before(message, " ($ENTRY_DIR/entry.blood)") ?? message
+    message = after(message, "rejected ") ?? message
+    message = after(message, ": ") ?? message
+    // The compiler names the generated line it ran into.
+    message = message.replace(" before `let`)", ")")
+    let out = "error: $message"
+    if position(said) is .Some(at) {
+        let lines = d.code.lines()
+        if at.line < lines.len() {
+            out.push("\n  ${lines[at.line]}\n  ")
+            for _ in 1..at.column { out.push(" ") }
+            out.push("^")
+        }
+    }
+    out
+}

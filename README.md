@@ -1,17 +1,16 @@
 # bloody
 
-An interactive console for [Blood](https://blood-lang.org) projects, in the spirit of `rails console`. The goal is to type Blood code and run it against your own modules and a real database, while developing or when debugging production.
-
-**Status:** early scaffold. The console is not built yet; see the [roadmap](docs/roadmap.md).
-
-This is the kind of session it is meant to support (illustrative):
+An interactive console for [Blood](https://blood-lang.org) projects, in the spirit of `rails console`. The goal is to type Blood code and run it with your whole application in reach, while developing or when debugging production.
 
 ```text
-$ bloody console --env production
-production (read-only)> let u = User.find(42)?
-production (read-only)> u.email
-=> "ada@example.com"
+$ blood run -- console examples/shop
+shop> total(pen(), 2)
+=> 500
+shop> reserve(9)
+failed: OutOfStock { wanted: 9 }
 ```
+
+**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It can't keep variables or provide your project's services (such as a database) yet; see the [roadmap](docs/roadmap.md).
 
 ## Set up
 

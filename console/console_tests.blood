@@ -1,0 +1,111 @@
+namespace bloody.console
+
+priv fn said(text: str) -> Vec<str> { [text.clone()] }
+
+test "a bare name is qualified only when the compiler suggests exactly it" {
+    let d = Draft { code: "total(1, 2)" }
+    let hit = d.revise(said("[load] rejected unbound_name: total is not bound; did you mean std.x.total or shop.total? (e)"), "shop")
+    assert hit == .Some(Draft { code: "shop.total(1, 2)" })
+    let typo = Draft { code: "delete_al()" }
+    assert typo.revise(said("[load] rejected unbound_name: delete_al is not bound; did you mean shop.delete_all? (e)"), "shop") == .None
+}
+
+test "qualifying leaves strings, members, longer names and labels alone" {
+    assert qualify("tax(tax(1), x.tax, taxes, \"tax \\\" tax\", T { tax: tax })", "tax", "s.tax")
+        == "s.tax(s.tax(1), x.tax, taxes, \"tax \\\" tax\", T { tax: s.tax })"
+}
+
+test "code inside a string is qualified, text around it isn't" {
+    let code = "\"pen $${pen().f({ pen })} pen $$pen\" + pen"
+    let want = "\"pen $${s.pen().f({ s.pen })} pen $$pen\" + s.pen"
+    assert qualify(code, "pen", "s.pen") == want
+}
+
+test "failures are learned from both forms of the message" {
+    let d = Draft { code: "f()" }
+    let raised = d.revise(said("[check] rejected unhandled_failure: `s.f` raises `s.A`, `std.B`, which are not handled here — write `try ...`"), "s")
+    assert raised == .Some(Draft { code: "f()", propagate: true, failures: ["s.A", "std.B"] })
+    let marked = d.revise(said("[check] rejected unhandled_failure: `s.A` is not handled here — add `s.A` to"), "s")
+    assert marked == .Some(Draft { code: "f()", failures: ["s.A"] })
+}
+
+priv fn raises(callee: str, column: u64) -> Vec<str> {
+    said("[check] rejected unhandled_failure: `$callee` raises `s.A`, which is not handled here — write (bloody_entry.main) at bloody_entry/entry.blood:7:$column (expr 1)")
+}
+
+test "the call that fails is the one that gets marked" {
+    let nested = Draft { code: "s.g(s.f(\")\", (1)) + 2)" }
+    assert nested.revise(raises("s.f", 5), "s") == .Some(Draft { code: "s.g(s.f(\")\", (1))? + 2)", failures: ["s.A"] })
+    let chained = Draft { code: "s.a().f()" }
+    assert chained.revise(raises("s.T.f", 1), "s") == .Some(Draft { code: "s.a().f()?", failures: ["s.A"] })
+}
+
+test "a draft that can't improve stops" {
+    let d = Draft { code: "g(f())", propagate: true, failures: ["s.A"] }
+    assert d.revise(said("[check] rejected unhandled_failure: `s.f` raises `s.A`, which is not handled here"), "s") == .None
+    assert d.revise(said("[check] rejected type_mismatch: expected `u64`, found `str`"), "s") == .None
+}
+
+test "literals get a type that fits them" {
+    assert guess_type("1 + 2") == "i64"
+    assert guess_type("1.5 + 2.0") == "f64"
+    assert guess_type("[1, 2]") == "Vec<i64>"
+}
+
+test "input starts on the line that errors are mapped from" {
+    let drafts = [
+        Draft { code: "MARK" },
+        Draft { code: "MARK", failures: ["A"], propagate: true },
+        Draft { code: "MARK", failures: ["A", "B"], guess: .Some("i64") },
+    ]
+    for d in drafts { assert d.source().lines()[FIRST_LINE - 1] == "MARK" }
+}
+
+test "an error points at the input" {
+    let text = "[check] rejected type_mismatch: expected `u64`, found `str` (bloody_entry.main) at bloody_entry/entry.blood:7:9 (expr 5)\n --> x"
+    assert explain(text, Draft { code: "total(1, \"x\")" }) == "error: expected `u64`, found `str`\n  total(1, \"x\")\n          ^"
+}
+
+test "an error in the project itself is shown whole" {
+    let text = "[check] rejected type_mismatch: expected `u64` (shop.total) at main.blood:3:1 (expr 5)\n --> main.blood:3:1"
+    assert explain(text, Draft { code: "1" }) == text
+}
+
+test "the manifest's name is read past comments" {
+    assert manifest_name("// name: \"no\"\nPackage {\n    name: \"shop\"\n}") == .Some("shop")
+    assert manifest_name("Package {}") == .None
+}
+
+test "a package is found from a subfolder, with its workspace" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/apps/shop/src/deep")?
+        std.sys.write_text("/w/workspace.blood", "Workspace { members: [\"apps/*\"] }")?
+        std.sys.write_text("/w/apps/shop/package.blood", "Package { name: \"shop\" }")?
+        assert find_project("/w/apps/shop/src/deep")? == Project { root: "/w", dir: "/w/apps/shop", member: "apps/shop", name: "shop" }
+        let missing = try { find_project("/w/apps")?.name } catch {
+            ProjectError.NoPackage => "no package"
+            ProjectError.NoName => "no name"
+            std.sys.IoError { .. } | std.Malformed { .. } => "unreadable"
+        }
+        assert missing == "no package"
+    }
+}
+
+test "the mirror follows edits and deletions, and never copies hidden files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/sub")?
+        std.sys.write_text("/p/a.blood", "one")?
+        std.sys.write_text("/p/sub/b.blood", "two")?
+        std.sys.write_text("/p/.env", "SECRET=1")?
+        let m = Mirror.new("/p", "/copy")
+        assert m.sync()? == 2
+        assert m.sync()? == 0
+        assert std.sys.Fs.read_text("/copy/sub/b.blood")? == "two"
+        assert !std.sys.Fs.exists("/copy/.env")?
+        std.sys.write_text("/p/a.blood", "changed")?
+        std.sys.Fs.remove("/p/sub/b.blood")?
+        assert m.sync()? == 2
+        assert std.sys.Fs.read_text("/copy/a.blood")? == "changed"
+        assert !std.sys.Fs.exists("/copy/sub/b.blood")?
+    }
+}

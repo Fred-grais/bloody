@@ -1,0 +1,86 @@
+/// A private copy of the project for compiling entries, so nothing is written to its source.
+/// Blood refuses symbolic links in a checkout, which rules out linking to the original.
+namespace bloody.console
+
+/// A project's files as of the last [[Mirror.sync]].
+pub struct Mirror {
+    pub from: str,
+    pub to: str,
+    priv seen: Map<str, Stamp>,
+}
+
+@derive(Copy, Eq)
+priv struct Stamp { len: u64, modified: std.time.Timestamp, inode: u64 }
+
+pub fn Mirror.new(from: str, to: str) -> Mirror {
+    Mirror { from: from.clone(), to: to.clone(), seen: Map.new() }
+}
+
+/// Copy what changed since last time and delete what is gone. Returns how many files changed.
+///
+/// Hidden files and folders are left out. That keeps `.env` files out of the copy as well as `.git`.
+pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Map<str, Stamp> = Map.new()
+    std.sys.Fs.make_dir_all(m.to)?
+    let changed = copy_dir(m, "", mut found)? + prune(m, "", found)?
+    m.seen = found
+    changed
+}
+
+priv fn is_skipped(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == ENTRY_DIR
+}
+
+priv fn copy_dir(m: Mirror, rel: str, mut found: Map<str, Stamp>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let changed: u64 = 0
+    for e in std.sys.Fs.list(std.path.join(m.from, rel))? {
+        if is_skipped(e.name) { continue }
+        let path = std.path.join(rel, e.name)
+        match e.kind {
+            .Dir => {
+                std.sys.Fs.make_dir_all(std.path.join(m.to, path))?
+                changed += copy_dir(m, path, mut found)?
+            }
+            .File => {
+                let src = std.path.join(m.from, path)
+                let st = std.sys.Fs.stat(src)?
+                let stamp = Stamp { len: st.len, modified: st.modified, inode: st.inode }
+                if m.seen.lookup(path) != .Some(stamp) && copy_file(src, std.path.join(m.to, path))? { changed += 1 }
+                found.insert(path, stamp)
+            }
+            // Blood wouldn't read these either.
+            .Symlink | .Other => {}
+        }
+    }
+    changed
+}
+
+/// False if `to` already had the same content.
+priv fn copy_file(from: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(from)?
+    if std.sys.Fs.exists(to)? && std.sys.Fs.read(to)? == bytes { return false }
+    std.sys.Fs.write(to, bytes)?
+    true
+}
+
+/// Delete copies whose original is gone.
+priv fn prune(m: Mirror, rel: str, found: Map<str, Stamp>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let removed: u64 = 0
+    for e in std.sys.Fs.list(std.path.join(m.to, rel))? {
+        if is_skipped(e.name) { continue }
+        let path = std.path.join(rel, e.name)
+        let copy = std.path.join(m.to, path)
+        if e.kind is .Dir {
+            if std.sys.Fs.exists(std.path.join(m.from, path))? {
+                removed += prune(m, path, found)?
+            } else {
+                std.sys.Fs.remove_tree(copy)?
+                removed += 1
+            }
+        } else if !found.contains(path) {
+            std.sys.Fs.remove(copy)?
+            removed += 1
+        }
+    }
+    removed
+}

@@ -1,0 +1,6 @@
+/// A small project with nothing to do with databases, for trying the console on.
+Package {
+    name: "shop"
+    entry: "shop.main"
+    caps: [.Fs, .Stdio]
+}

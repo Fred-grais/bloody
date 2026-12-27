@@ -1,6 +1,6 @@
 # Architecture
 
-The database bridge (`bridge/`) is built; the rest is not. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
+The prompt (`console/`) and the database bridge (`bridge/`) are built but not yet joined; the rest is not built. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
 
 ## The problem
 
@@ -22,6 +22,30 @@ Two consequences:
 
 1. Entries are fast enough to compile one by one, but only if they don't contain a database driver.
 2. State can outlive an entry, but a trap kills the process that holds it.
+
+## The prompt
+
+| File | Role |
+|---|---|
+| `console/project.blood` | Finds the package, and its workspace |
+| `console/mirror.blood` | Keeps a private copy of the project in `~/.cache/bloody` |
+| `console/draft.blood` | Turns a line into a program and revises it when the compiler refuses. Pure functions |
+| `console/repl.blood` | The loop: sync, compile, revise, run |
+
+For each line:
+
+1. Copy changed files to the mirror, so edits apply at once and nothing is written to the project. Hidden files such as `.env` are never copied. Blood refuses symbolic links, so it has to be a copy.
+2. Generate `bloody_entry/entry.blood` in the mirrored package and build it.
+3. If the compiler refuses, change the draft to answer its first message and build again: qualify a bare name, declare failure types and add `?`, give bare literals a type, or give up on printing a type without `Show`.
+4. Run the program once, in the project's own folder.
+
+**Only step 4 runs the user's code, and only once.** Keep building and running separate: `blood run` can't tell "refused" from "ran and failed", and retrying the second would repeat side effects.
+
+A bare name is qualified only when the compiler suggests exactly `package.name`. Accepting a near miss could run a different function than the one typed.
+
+The revisions read the compiler's messages, whose wording can change in any release. `tools/test-console.sh` covers each one; run it after an upgrade.
+
+An entry is part of the project's package, so the package's `caps` apply to it.
 
 ## Proposed shape
 
@@ -64,8 +88,7 @@ Changing the type of stored state makes `std.hot` trap. Compare the `--state-typ
 ## Unproven, in order of risk
 
 1. Finding the type of `x` in `let x = expr` so it can be re-declared.
-2. Where the generated file lives. An entry inside the project's package can call its public functions (measured). Writing into the user's source tree is intrusive; a separate workspace may avoid it. `priv` items are out of reach either way unless we find another route.
-3. Which of the project's own services a console should provide, and how a project declares them.
+2. Which of the project's own services a console should provide, and how a project declares them.
 
 ## Production
 

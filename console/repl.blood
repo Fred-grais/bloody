@@ -1,0 +1,146 @@
+/// The prompt: read a line, compile it with the project's code in reach, run it.
+namespace bloody.console
+
+/// More than any real line needs. Each draft fixes one thing, such as one unqualified name.
+const MAX_DRAFTS: u64 = 16
+
+const HELP: str = """
+Type any Blood expression. Public functions of the project are in reach, with or without the
+package name: total(1, 2) or shop.total(1, 2). Edits to the project apply to the next line.
+  help   show this
+  exit   leave (so does Ctrl-D)
+"""
+
+/// An open console on one project.
+priv struct Session {
+    project: Project,
+    mirror: Mirror,
+    /// Folder of the copied package.
+    package_dir: str,
+    /// Where the compiled entry goes.
+    binary: str,
+}
+
+/// Run a console on `project` until the input ends. `cache` is a folder only the user can read.
+pub fn run(project: Project, cache: str) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Stdio
+} fails { TooManyConsoles, std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let Slot { dir: slot, lock } = claim_slot(project, cache)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let copy = std.path.join(slot, "src")
+    let s = Session {
+        project: project.clone(),
+        mirror: Mirror.new(project.root, copy),
+        package_dir: std.path.join(copy, project.member),
+        binary: std.path.join(slot, "entry"),
+    }
+    let interactive = std.sys.Stdio.is_tty(0)
+    if interactive { std.sys.Stdio.write_out("bloody console on ${project.name}. Type help for help.\n")? }
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    loop {
+        if interactive { std.sys.Stdio.write_out("${project.name}> ")? }
+        let .Some(line) = input.next_line()? else {
+            if interactive { std.sys.Stdio.write_out("\n")? }
+            return
+        }
+        match line.trim() {
+            "" => {}
+            "exit" | "quit" => return
+            "help" => std.sys.Stdio.write_out("$HELP\n")?
+            code => evaluate(mut s, code)?
+        }
+    }
+}
+
+/// Every copy of this project is in use by another console.
+@derive(Copy, Eq, Show)
+pub struct TooManyConsoles {}
+
+priv linear struct Slot { dir: str, lock: std.os.Fd }
+
+/// Each open console needs its own copy of the project. Reusing an earlier console's copy keeps
+/// the compiler's cache warm.
+priv fn claim_slot(project: Project, cache: str) -> Slot needs { std.sys.Fs } fails { TooManyConsoles, std.sys.IoError } {
+    let id = std.enc.hex_32(std.hash.blake3(project.root))
+    for n in 0..8u64 {
+        let dir = std.path.join(cache, "${id[0..16]}/$n")
+        std.sys.Fs.make_dir_all(dir)?
+        let lock = std.sys.Fs.open(std.path.join(dir, "lock"), .ReadWriteCreate)?
+        if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Ok(_) { return Slot { dir, lock: move lock } }
+        std.sys.Fs.close_quiet(move lock)
+    }
+    fail TooManyConsoles {}
+}
+
+priv fn evaluate(mut s: Session, code: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if code.starts_with("let ") {
+        std.sys.Stdio.eprintln("error: the console can't keep variables yet. Use a block: { let x = 1u64; x + 1 }")
+        return
+    }
+    let _ = s.mirror.sync()?
+    let draft = Draft { code: code.clone() }
+    // What the compiler said before we guessed a type. If the guess doesn't help, that is the
+    // message that makes sense to the user.
+    let unguessed: Option<str> = .None
+    for _ in 0..MAX_DRAFTS {
+        match compile(s, draft)? {
+            .Built => return launch(s)?
+            .Broken(why) => return std.sys.Stdio.eprintln("error: $why")
+            .Refused(diagnostics) => {
+                let .Some(next) = draft.revise(diagnostics, s.project.name) else {
+                    let said = unguessed ?? diagnostics[0].clone()
+                    return std.sys.Stdio.eprintln(explain(said, draft))
+                }
+                if next.guess != draft.guess { unguessed = .Some(diagnostics[0].clone()) }
+                draft = next
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("error: gave up after $MAX_DRAFTS tries at compiling this line")
+}
+
+priv enum Compiled {
+    Built,
+    /// Diagnostics, at least one.
+    Refused(Vec<str>),
+    /// The compiler couldn't get as far as checking the code.
+    Broken(str),
+}
+
+priv fn compile(s: Session, draft: Draft) -> Compiled needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.path.join(s.package_dir, ENTRY_DIR)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "entry.blood"), draft.source())?
+    let cmd = std.sys.command("blood")
+    for a in ["--json", "build", "--dev", "bloody_entry.main", "-o", s.binary.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = s.package_dir.clone()
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .Broken("couldn't run `blood`. Is it on your PATH?")
+    }
+    if out.status is .Code { code: 0 } { return .Built }
+    let report = try std.json.decode<Report>(out.stdout)
+    match report {
+        .Ok(r) => if r.diagnostics.is_empty() { .Broken(r.message ?? r.error ?? out.stdout) } else { .Refused(r.diagnostics) }
+        .Err(_) => .Broken("${out.stdout}${out.stderr}")
+    }
+}
+
+/// The parts of `blood --json build` output we use.
+@derive(std.Json)
+priv struct Report {
+    diagnostics: Vec<str> = [],
+    error: Option<str> = .None,
+    message: Option<str> = .None,
+}
+
+/// Run the compiled entry in the project's folder, writing straight to the terminal.
+priv fn launch(s: Session) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command(s.binary)
+    cmd.cwd = s.project.dir.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    match std.sys.Process.run_status(cmd)?.status {
+        .Signal { number } => std.sys.Stdio.eprintln("error: the entry was killed by signal $number")
+        _ => {}
+    }
+}
