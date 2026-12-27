@@ -1,14 +1,18 @@
 /// Asking the compiler which names exist.
 namespace bloody.console
 
-/// The public names of one package, or of `std`.
+/// The public names under `root`: a package, `std` or a struct.
 priv struct Known {
     root: str,
     symbols: Vec<Symbol>,
 }
 
 /// What completion has learned about a project, until it changes.
-pub struct Catalog { priv known: Vec<Known> = [] }
+pub struct Catalog {
+    priv known: Vec<Known> = [],
+    /// The fields of structs, by full name.
+    priv structs: Vec<Known> = [],
+}
 
 /// The parts we use of what `blood --json map` prints.
 @derive(std.Json)
@@ -21,7 +25,10 @@ priv struct Listed { name: str, kind: str, visibility: str, sig: str }
 priv struct Source { text: str = "" }
 
 /// Forget everything that an edit of the project can change.
-pub fn Catalog.forget(mut c: Catalog) { c.known.retain({ k => k.root == "std" }) }
+pub fn Catalog.forget(mut c: Catalog) {
+    c.known.retain({ k => k.root == "std" })
+    c.structs = []
+}
 
 /// The public names that start with `root` and a dot. None if the compiler can't say, for instance
 /// because the project doesn't parse right now.
@@ -75,7 +82,9 @@ pub fn Catalog.complete(mut c: Catalog, before: str, package: str, roots: Vec<st
         .Nothing => (Option<u64>.None, [])
         .Path { path, start } => {
             let symbols = c.reach(path, package, roots, package_dir)
-            (.Some(start), complete_path(path, package, roots, variables, symbols))
+            let choices = complete_path(path, package, roots, variables, symbols)
+            if start == 0 { choices.append_cloned(complete_command(path)) }
+            (.Some(start), choices)
         }
         .Arguments { function } => {
             let symbols = c.reach(function, package, roots, package_dir)
@@ -84,27 +93,84 @@ pub fn Catalog.complete(mut c: Catalog, before: str, package: str, roots: Vec<st
                 .None => (Option<u64>.None, [])
             }
         }
-        .OfVariable { variable, prefix, start } => {
-            let ty = ""
-            for v in variables {
-                if v.name == variable { ty = v.ty.clone() }
-            }
+        .Member { links, prefix, start } => {
+            let ty = c.type_of(links, package, roots, variables, package_dir)
             (.Some(start), c.members(prefix, ty, package, roots, package_dir))
         }
-        .OfResult { function, prefix, start } => {
-            let symbols = c.reach(function, package, roots, package_dir)
-            let .Some(f) = find_function(function, package, symbols) else { return (Option<u64>.None, []) }
-            let ty = resolve_type(result_type(f.sig), f.name, symbols)
-            (.Some(start), c.members(prefix, ty, package, roots, package_dir))
+        .Field { ty, given, prefix, start } => {
+            let full = c.resolve(Written { ty, place: "$package." }, package, roots, package_dir)
+            let fields = c.fields(full, package_dir)
+            if !fields.is_empty() { return (.Some(start), complete_field(prefix, fields, given)) }
+            // Not a type of ours after all, so this may be a block.
+            if prefix.is_empty() { return (Option<u64>.None, []) }
+            (.Some(start), complete_path(prefix, package, roots, variables, c.symbols(package, package_dir)))
         }
     }
+}
+
+/// The full type of the value that `links` lead to, or nothing if we can't tell.
+priv fn Catalog.type_of(mut c: Catalog, links: Vec<Link>, package: str, roots: Vec<str>, variables: Vec<Variable>, package_dir: str) -> str needs { std.sys.Process } {
+    let ty = ""
+    let at: u64 = 0
+    if links[0] is .Name(first) {
+        for v in variables {
+            if v.name == first {
+                ty = c.resolve(Written { ty: v.ty.clone(), place: "$package." }, package, roots, package_dir)
+                at = 1
+            }
+        }
+    }
+    if at == 0 {
+        // Everything up to the first call is the function's path.
+        let path = ""
+        while at < links.len() {
+            let is_call = links[at] is .Call(_)
+            let part = match links[at] { .Name(n) | .Call(n) => n.clone(), .Index => return "" }
+            path = if at == 0 { part } else { "$path.$part" }
+            at += 1
+            if is_call { break }
+        }
+        let symbols = c.reach(path, package, roots, package_dir)
+        let .Some(f) = find_function(path, package, symbols) else { return "" }
+        ty = c.resolve(Written { ty: result_type(f.sig), place: f.name }, package, roots, package_dir)
+    }
+    while at < links.len() && !ty.is_empty() {
+        let written = match links[at] {
+            .Index => Option<Written>.Some(Written { ty: element_type(ty), place: "$package." })
+            .Name(name) => member_type(name, false, ty, c.fields(ty, package_dir), [])
+            .Call(name) => member_type(name, true, ty, [], c.reach(methods_home(ty), package, roots, package_dir))
+        }
+        let .Some(w) = written else { return "" }
+        ty = c.resolve(w, package, roots, package_dir)
+        at += 1
+    }
+    ty
+}
+
+/// The full name of a type, and of what it holds if it is a list.
+priv fn Catalog.resolve(mut c: Catalog, w: Written, package: str, roots: Vec<str>, package_dir: str) -> str needs { std.sys.Process } {
+    let symbols = c.reach(w.place, package, roots, package_dir)
+    let element = element_type(w.ty)
+    if element.is_empty() { resolve_type(w.ty, w.place, symbols) } else { "Vec<${resolve_type(element, w.place, symbols)}>" }
+}
+
+/// The public fields of the type `ty`, if it is a struct of a package.
+priv fn Catalog.fields(mut c: Catalog, ty: str, package_dir: str) -> Vec<Symbol> needs { std.sys.Process } {
+    let home = methods_home(ty)
+    if !home.contains(".") || home.starts_with("std.") { return [] }
+    for k in c.structs {
+        if k.root == home { return k.symbols.clone() }
+    }
+    let fields = struct_fields(home, package_dir)
+    // None could also mean that the compiler couldn't answer this time.
+    if !fields.is_empty() { c.structs.push(Known { root: home, symbols: fields.clone() }) }
+    fields
 }
 
 priv fn Catalog.members(mut c: Catalog, prefix: str, ty: str, package: str, roots: Vec<str>, package_dir: str) -> Vec<Choice> needs { std.sys.Process } {
     let home = methods_home(ty)
     if !home.contains(".") { return [] }
-    let fields = if home.starts_with("std.") { [] } else { struct_fields(home, package_dir) }
-    complete_member(prefix, ty, fields, c.reach(home, package, roots, package_dir))
+    complete_member(prefix, ty, c.fields(ty, package_dir), c.reach(home, package, roots, package_dir))
 }
 
 /// The names that `path` could be one of.

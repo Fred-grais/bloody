@@ -94,7 +94,7 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 
 ## Completion
 
-Names come from `blood --json map --sig 'ROOT.*'`, one package at a time, when Tab first needs it: about 0.5 s for a small project or for `std` (measured on 0.0.25), then from memory. A struct's fields come from `blood --json show`. Nothing the user typed is compiled or run, so Tab has no side effects. Types are known only for variables and for what a function says it returns.
+Names come from `blood --json map --sig 'ROOT.*'`, one package at a time, when Tab first needs it: about 0.5 s for a small project or for `std` (measured on 0.0.25), then from memory. A struct's fields come from `blood --json show`. Nothing the user typed is compiled or run, so Tab has no side effects. Types are followed from a variable, or from what a function says it returns, through fields, methods and the items of lists. Other generic types, such as `Option`, are not looked into.
 
 ## Scripts
 

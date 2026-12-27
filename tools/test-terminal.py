@@ -180,6 +180,23 @@ def completing(shop, _):
     c.type("bran\t")
     c.expect("brand_new()")
     c.run("", "=> 77")
+    # Through several values, inside a new one, and the console's own commands.
+    with open(os.path.join(shop, "main.blood"), "a") as f:
+        f.write("\n@derive(Show)\npub struct Maker { pub name: str, pub best: Item, pub items: Vec<Item> }\n"
+                "\npub fn maker() -> Maker { Maker { name: \"ann\", best: pen(), items: [pen()] } }\n")
+    c.run("let m = maker()", "=> ")
+    c.type("m.best.c\t")
+    c.expect("m.best.cents")
+    c.run("", "=> 250")
+    c.type("maker().items[0].c\t")
+    c.expect("items[0].cents")
+    c.run("", "=> 250")
+    c.type('Item { name: "cap", \t')
+    c.expect("cents: ")
+    c.run("5 }", "=> Item { name: cap, cents: 5 }")
+    c.type("va\t")
+    c.expect("vars")
+    c.run("", "m: ")
     # Tab still indents, and has nothing to say inside a string.
     c.type('"to\t"\r')
     c.expect("=> to")

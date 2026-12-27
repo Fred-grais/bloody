@@ -9,15 +9,24 @@ pub struct Symbol {
     pub sig: str,
 }
 
+/// One part of `items[0].cost().cents`: an index, or a name, called or not.
+@derive(Eq, Show)
+pub enum Link {
+    Name(str),
+    Call(str),
+    Index,
+}
+
 /// What is being typed.
 @derive(Eq, Show)
 pub enum Target {
     /// A path such as `tot` or `std.text.fi`, from `start` on.
     Path { path: str, start: u64 },
-    /// `prefix`, from `start` on, after `variable.`
-    OfVariable { variable: str, prefix: str, start: u64 },
-    /// `prefix`, from `start` on, after a call of `function`.
-    OfResult { function: str, prefix: str, start: u64 },
+    /// `prefix`, from `start` on, after a value and a dot. The links lead to the value, from a
+    /// variable or a function.
+    Member { links: Vec<Link>, prefix: str, start: u64 },
+    /// The name of a field in `ty { ... }`, where the fields `given` are there already.
+    Field { ty: str, given: Vec<str>, prefix: str, start: u64 },
     /// The arguments of `function`, of which there are none yet.
     Arguments { function: str },
     /// Text, a comment, or nothing we can help with.
@@ -37,28 +46,107 @@ pub fn target_of(before: str, variables: Vec<Variable>) -> Target {
     // Would the next character be code?
     let is_code = scan("${before}x").is_code
     if !is_code[before.len()] { return .Nothing }
-    let start = before.len()
-    while start > 0 && is_code[start - 1] && is_path_byte(before.byte(start - 1)) { start -= 1 }
-    let path = before[start..before.len()].clone()
-    if path.is_empty() {
-        if start == 0 || before.byte(start - 1) != '(' { return .Nothing }
-        let function = path_before(before, start - 1)
-        return if function.is_empty() { .Nothing } else { .Arguments { function } }
+    let start = name_start(before, is_code, before.len())
+    let prefix = before[start..before.len()].clone()
+    if start > 0 && is_code[start - 1] && before.byte(start - 1) == '.' {
+        let .Some((links, from)) = links_before(before, is_code, start - 1) else { return .Nothing }
+        return if is_value(links, variables) { .Member { links, prefix, start } } else { .Path { path: before[from..before.len()].clone(), start: from } }
     }
-    if path.starts_with(".") {
-        if start == 0 || before.byte(start - 1) != ')' || !is_code[start - 1] { return .Nothing }
-        let prefix = path[1..path.len()].clone()
-        let function = path_before(before, opening(before, is_code, start - 1))
-        if prefix.contains(".") || function.is_empty() { return .Nothing }
-        return .OfResult { function, prefix, start: start + 1 }
+    if field_place(before, is_code, start) is .Some((ty, given)) { return .Field { ty, given, prefix, start } }
+    if !prefix.is_empty() { return .Path { path: prefix, start } }
+    if start == 0 || !is_code[start - 1] || before.byte(start - 1) != '(' { return .Nothing }
+    let function = path_before(before, start - 1)
+    if function.is_empty() { .Nothing } else { .Arguments { function } }
+}
+
+/// Where the word that ends at `end` starts.
+priv fn name_start(code: str, is_code: Vec<bool>, end: u64) -> u64 {
+    let start = end
+    while start > 0 && is_code[start - 1] && is_word(code.byte(start - 1)) { start -= 1 }
+    start
+}
+
+/// The links up to `dot`, and where they start. None for any other value, such as `(1 + 2)`.
+priv fn links_before(code: str, is_code: Vec<bool>, dot: u64) -> Option<(Vec<Link>, u64)> {
+    let backwards: Vec<Link> = []
+    let end = dot
+    loop {
+        let called = false
+        // What follows a name, last first: `f(1)?[0]`.
+        while end > 0 && is_code[end - 1] {
+            let last = code.byte(end - 1)
+            if last == '?' {
+                end -= 1
+            } else if last == ']' && !called {
+                backwards.push(.Index)
+                end = opening(code, is_code, end - 1)
+            } else if last == ')' && !called {
+                called = true
+                end = opening(code, is_code, end - 1)
+            } else {
+                break
+            }
+        }
+        let start = name_start(code, is_code, end)
+        if start == end { return .None }
+        let name = code[start..end].clone()
+        backwards.push(if called { .Call(name) } else { .Name(name) })
+        end = start
+        if end == 0 || !is_code[end - 1] || code.byte(end - 1) != '.' { break }
+        end -= 1
     }
-    let parts = path.split(".")
-    if parts.len() == 2 {
+    let links: Vec<Link> = []
+    for i in 0..backwards.len() { links.push(backwards[backwards.len() - 1 - i].clone()) }
+    .Some((links, end))
+}
+
+/// Whether the links lead to a value, and not to a namespace or a type.
+priv fn is_value(links: Vec<Link>, variables: Vec<Variable>) -> bool {
+    if links[0] is .Name(first) {
         for v in variables {
-            if v.name == parts[0] { return .OfVariable { variable: v.name.clone(), prefix: parts[1].clone(), start: start + parts[0].len() + 1 } }
+            if v.name == first { return true }
         }
     }
-    .Path { path, start }
+    for l in links {
+        if l is .Call(_) { return true }
+    }
+    false
+}
+
+/// If a field's name is due at `at`, in `Type { a: 1, `: the type, and the fields before it.
+priv fn field_place(code: str, is_code: Vec<bool>, at: u64) -> Option<(str, Vec<str>)> {
+    let given: Vec<str> = []
+    let depth: u64 = 0
+    // Whether nothing but blanks came since the last comma.
+    let is_due = true
+    let i = at
+    while i > 0 {
+        i -= 1
+        if !is_code[i] { continue }
+        let b = code.byte(i)
+        if is_due && depth == 0 && b != ' ' && b != '\n' && b != ',' && b != '{' { return .None }
+        if b == ')' || b == ']' || b == '}' {
+            depth += 1
+        } else if depth > 0 {
+            if b == '(' || b == '[' || b == '{' { depth -= 1 }
+        } else if b == '{' {
+            let end = i
+            while end > 0 && code.byte(end - 1) == ' ' { end -= 1 }
+            let ty = path_before(code, end)
+            if ty.is_empty() { return .None }
+            // Types are capitalized; `if ready {` isn't one.
+            let first = last_part(ty)
+            return if !first.is_empty() && first.byte(0) >= 'A' && first.byte(0) <= 'Z' { .Some((ty, given)) } else { .None }
+        } else if b == '(' || b == '[' {
+            return .None
+        } else if b == ':' {
+            let start = name_start(code, is_code, i)
+            given.push(code[start..i].clone())
+        } else if b == ',' {
+            is_due = false
+        }
+    }
+    .None
 }
 
 priv fn is_path_byte(b: u8) -> bool { is_word(b) || b == '.' }
@@ -70,20 +158,39 @@ priv fn path_before(code: str, end: u64) -> str {
     code[start..end].clone()
 }
 
-/// Where the parenthesis closed at `close` was opened, or 0.
+/// Where the bracket closed at `close` was opened, or 0.
 priv fn opening(code: str, is_code: Vec<bool>, close: u64) -> u64 {
     let depth: u64 = 0
     let i = close + 1
     while i > 0 {
         i -= 1
         if !is_code[i] { continue }
-        if code.byte(i) == ')' { depth += 1 }
-        if code.byte(i) == '(' {
+        let b = code.byte(i)
+        if b == ')' || b == ']' || b == '}' { depth += 1 }
+        if b == '(' || b == '[' || b == '{' {
             depth -= 1
             if depth == 0 { return i }
         }
     }
     0
+}
+
+/// The console's own commands that start with `prefix`. They only work as a whole entry.
+pub fn complete_command(prefix: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for (name, about) in [("help", "how to use the console"), ("vars", "list your variables"), ("exit", "leave")] {
+        if name.starts_with(prefix) { out.push(Choice { text: name.clone(), shown: "$name: $about" }) }
+    }
+    out
+}
+
+/// The fields starting with `prefix` that aren't `given` yet.
+pub fn complete_field(prefix: str, fields: Vec<Symbol>, given: Vec<str>) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for f in fields {
+        if f.name.starts_with(prefix) && !given.contains(f.name) { out.push(Choice { text: "${f.name}: ", shown: f.sig.clone() }) }
+    }
+    out
 }
 
 /// Ways to go on with `path`. `package` can be left out of names, and `roots` are the packages in
@@ -196,6 +303,35 @@ pub fn methods_home(ty: str) -> str {
         "Option" => "std.Option"
         base => base
     }
+}
+
+/// A type as it was written, and the name of the declaration it was written in.
+@derive(Eq, Show)
+pub struct Written {
+    pub ty: str,
+    pub place: str,
+}
+
+/// The type of what a list of type `ty` holds, or nothing.
+pub fn element_type(ty: str) -> str {
+    let inner = after(ty, "Vec<") ?? ""
+    if !ty.starts_with("Vec<") && !ty.starts_with("std.Vec<") { return "" }
+    if inner.ends_with(">") { inner[0..inner.len() - 1].clone() } else { "" }
+}
+
+/// The type of the field or method `name` of a value of the type `ty`.
+pub fn member_type(name: str, called: bool, ty: str, fields: Vec<Symbol>, symbols: Vec<Symbol>) -> Option<Written> {
+    if !called {
+        for f in fields {
+            if f.name == name { return .Some(Written { ty: before(after(f.sig, ": ") ?? "", " = ") ?? after(f.sig, ": ") ?? "", place: ty.clone() }) }
+        }
+        return .None
+    }
+    let full = "${methods_home(ty)}.$name"
+    for s in symbols {
+        if s.kind == "fn" && s.name == full { return .Some(Written { ty: result_type(s.sig), place: full }) }
+    }
+    .None
 }
 
 /// The full name of the type written `ty` in the declaration of `function`.
