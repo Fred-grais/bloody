@@ -122,9 +122,39 @@ else
   echo "SKIPPED: Ctrl-C during a query, because there is no python3"
 fi
 
+# An idle sandbox lets go of its locks, and one that lost its connection says so. Both start again.
+printf '[idle]\ndatabase = "DATABASE_URL"\nidle_seconds = 3\n' > "$work/notes/console.toml"
+mkfifo "$work/idle"
+console --env idle --sandbox < "$work/idle" > "$work/idled" 2>&1 & idle=$!
+exec 4> "$work/idle"
+# Send a line, and wait until this many lines of output match.
+line() {
+  echo "$1" >&4
+  tries=0
+  until [ "$(grep -c "$2" "$work/idled")" -ge "$3" ]; do tries=$((tries + 1)); [ "$tries" -lt 200 ] || { cat "$work/idled" >&2; fail "no answer to $1"; }; sleep 0.1; done
+}
+holding() { db "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'bloody%' AND state LIKE 'idle in transaction%'"; }
+[ "$(holding)" = 0 ] || fail "a sandbox holds a transaction before it is used"
+line 'add("idle")' '^=> 1' 1
+[ "$(holding)" = 1 ] || fail "the sandbox isn't open"
+sleep 5
+[ "$(holding)" = 0 ] || fail "an idle sandbox kept its transaction"
+line 'count()' 'went unused for 3 seconds' 1
+line 'count()' '^=> 3' 1
+# The server's own limit, for when we can't do it.
+line 'sql"SELECT current_setting(${"idle_in_transaction_session_timeout"})".scalar<str>()' '^=> 33s' 1
+line 'add("lost")' '^=> 1' 2
+db "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name LIKE 'bloody%'" > /dev/null
+line 'count()' 'failed: Error.Connection' 1
+line 'count()' 'lost its connection' 1
+line 'count()' '^=> 3' 2
+exec 4>&-
+wait "$idle" || fail "the idle console failed"
+rows 3 "an idle sandbox kept a change"
+
 # The password must not have reached any file or message of ours.
 rm "$work/notes/console.toml"
-if grep -rqE "$password|wrong-secret" "$work/cache" "$work/state" "$work/got"; then fail "a password was written down"; fi
+if grep -rqE "$password|wrong-secret" "$work/cache" "$work/state" "$work/got" "$work/idled"; then fail "a password was written down"; fi
 
 # A killed console takes its guard and its connections with it.
 printf '[production]\ndatabase = "DATABASE_URL"\n' > "$work/notes/console.toml"

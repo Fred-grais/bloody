@@ -100,6 +100,48 @@ pub layer Sandbox(outer: u64): sql.Db needs { sql.Db, std.sys.Stdio } {
     fn run_savepoint(_tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { sql.Db.run_savepoint(session, op, seq)? }
 }
 
+/// Refuses everything, and says `why` once.
+pub layer Refuse(why: str, told: view std.sync.Mutex<bool>): sql.Db needs { sql.Db, std.sys.Stdio } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(_tx: sql.TxScope, _kind: sql.BatchKind, _s: str, _params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        say_once(why, told)
+        fail .Usage
+    }
+    fn run_batch(_tx: sql.TxScope, _ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        say_once(why, told)
+        fail .Usage
+    }
+    fn exec_script(_s: str) fails { sql.Error } {
+        say_once(why, told)
+        fail .Usage
+    }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        say_once(why, told)
+        fail .Usage
+    }
+    fn commit(_tx_id: u64) fails { sql.Error } {
+        say_once(why, told)
+        fail .Usage
+    }
+    fn rollback(_tx_id: u64) fails { sql.Error } {
+        say_once(why, told)
+        fail .Usage
+    }
+    fn run_savepoint(_tx_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } {
+        say_once(why, told)
+        fail .Usage
+    }
+}
+
+priv fn say_once(why: str, told: std.sync.Mutex<bool>) needs { std.sys.Stdio } {
+    let already = told.with({ (mut t: bool) -> bool =>
+        let before = t
+        t = true
+        before
+    })
+    if !already { std.sys.Stdio.eprintln("refused: $why") }
+}
+
 const READ_ONLY: str = "the database is read-only here. Start again with --write to change it, or with --sandbox to undo everything at the end"
 
 priv fn save(outer: u64, last: std.sync.Mutex<u64>) -> u64 needs { sql.Db } fails { sql.Error } {

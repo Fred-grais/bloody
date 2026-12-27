@@ -3,7 +3,7 @@
 
 BLOODY names the console's binary. Run by test-terminal.sh.
 """
-import fcntl, os, re, select, signal, stat, struct, sys, time
+import fcntl, os, re, select, signal, stat, struct, subprocess, sys, time
 
 # Spelled out because Debian's python3-minimal has no `termios` or `pty`.
 TIOCSWINSZ = 0x80087467 if sys.platform == "darwin" else 0x5414
@@ -61,6 +61,11 @@ class Console:
                 assert os.waitstatus_to_exitcode(got) == status, f"exit status {got}"
                 return
         sys.exit("test-terminal: the console didn't end")
+
+def running(folder):
+    """The programs being run from `folder`."""
+    listed = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+    return [l for l in listed.splitlines() if l.startswith(folder)]
 
 LEFT, UP, DOWN, CTRL_C = "\x1b[D", "\x1b[A", "\x1b[B", "\x03"
 
@@ -188,5 +193,32 @@ def script(shop, _):
     c.expect("stopped.", 5)
     c.end("", status=130)
 
-{"editing": editing, "completing": completing, "script": script, "stopping": stopping, "database": database}[sys.argv[1]](sys.argv[2], os.environ.get("XDG_STATE_HOME"))
+def killing(shop, _):
+    """What runs doesn't outlive a `bloody` that is killed.
+
+    Without a terminal, which would end everything itself when it closes.
+    """
+    path = os.path.join(os.path.dirname(shop), "forever.bloody")
+    with open(path, "w") as f: f.write('std.sys.Stdio.write_out("started\\n")?\nloop { if pen().cents == 0 { break } }\n')
+    line = 'std.sys.Stdio.write_out("started\\n")\nloop { if pen().cents == 0 { break } }\n'
+    kept = 'let kept = 5\nstd.sys.Stdio.write_out("started\\n")\nloop { if kept == 0 { break } }\n'
+    for args, typed, sig, status in [(["run", path, shop], "", signal.SIGTERM, 143),
+                                     (["console", shop], line, signal.SIGTERM, 143),
+                                     (["console", shop], kept, signal.SIGKILL, -signal.SIGKILL)]:
+        p = subprocess.Popen([os.environ["BLOODY"], *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+        p.stdin.write(typed.encode())
+        p.stdin.flush()
+        while p.stdout.readline().strip() != b"started": assert p.poll() is None, args
+        # The endless line has yet to compile.
+        if typed: time.sleep(4)
+        assert running(os.environ["XDG_CACHE_HOME"]), "nothing to kill"
+        p.send_signal(sig)
+        got = p.wait(10)
+        assert got == status, f"{args}: exit status {got}"
+        end = time.time() + 5
+        while left := running(os.environ["XDG_CACHE_HOME"]):
+            if time.time() > end: sys.exit(f"test-terminal: {args}: still running: {left}")
+            time.sleep(0.1)
+
+{"editing": editing, "completing": completing, "script": script, "killing": killing, "stopping": stopping, "database": database}[sys.argv[1]](sys.argv[2], os.environ.get("XDG_STATE_HOME"))
 print(f"ok: terminal session, {sys.argv[1]}")

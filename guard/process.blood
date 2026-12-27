@@ -13,6 +13,8 @@ pub struct Settings {
     pub variable: str,
     /// How long one statement may take, or 0 for no limit.
     pub timeout_seconds: u64,
+    /// How long a sandbox may go unused before it is undone, or 0 for no limit.
+    pub idle_seconds: u64,
 }
 
 /// What the names of the console's temporary folders start with.
@@ -26,15 +28,17 @@ pub const STOP: str = "stop"
 
 pub fn Settings.to_args(s: Settings) -> Vec<str> {
     let mode = match s.mode { .ReadOnly => "read-only", .Write => "write", .Sandbox => "sandbox" }
-    [s.socket.clone(), mode.clone(), s.variable.clone(), "${s.timeout_seconds}"].to_vec()
+    [s.socket.clone(), mode.clone(), s.variable.clone(), "${s.timeout_seconds}", "${s.idle_seconds}"].to_vec()
 }
 
 pub fn Settings.from_args(args: [str]) -> Option<Settings> {
-    if args.len() != 4 { return .None }
+    if args.len() != 5 { return .None }
     let mode: Mode = match args[1] { "read-only" => .ReadOnly, "write" => .Write, "sandbox" => .Sandbox, _ => return .None }
     let seconds: Option<u64> = try std.num.parse_u64(args[3])
     let .Some(timeout_seconds) = seconds else { return .None }
-    .Some(Settings { socket: args[0].clone(), mode, variable: args[2].clone(), timeout_seconds })
+    let idle: Option<u64> = try std.num.parse_u64(args[4])
+    let .Some(idle_seconds) = idle else { return .None }
+    .Some(Settings { socket: args[0].clone(), mode, variable: args[2].clone(), timeout_seconds, idle_seconds })
 }
 
 /// Serve lines until our input closes, which happens when the console ends, however it ends.
@@ -79,42 +83,137 @@ pub fn connection_options(given: str, s: Settings) -> str {
     let out = given.clone()
     if s.mode is .ReadOnly { out = "$out -c default_transaction_read_only=on" }
     if s.timeout_seconds > 0 { out = "$out -c statement_timeout=${s.timeout_seconds}s" }
+    // We end an idle sandbox ourselves, but can't if this computer sleeps or loses its network. The
+    // margin lets us go first.
+    if s.mode is .Sandbox && s.idle_seconds > 0 { out = "$out -c idle_in_transaction_session_timeout=${s.idle_seconds + 30}s" }
     out.trim().clone()
 }
 
+/// Lines run one at a time, so one connection at a time is enough.
 priv fn serve_mode(s: Settings, stop: Option<sql.pg.PoolConfig>) needs { std.sys.Clock, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, sql.Db, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } fails { sql.Error } {
     let _ = sql"SELECT 1".scalar<i64>()?
-    match s.mode {
-        .Write => serve_all(s.socket, stop)?
-        .ReadOnly => provide { ReadOnly } { serve_all(s.socket, stop)? }
-        .Sandbox => {
-            // Never committed: the database drops it when we exit.
-            let outer = sql.Db.begin(.Deferred)?
-            provide { Sandbox(outer) } { serve_all(s.socket, stop)? }
-        }
-    }
-}
-
-/// Lines run one at a time, so one connection at a time is enough.
-priv fn serve_all(socket: str, stop: Option<sql.pg.PoolConfig>) needs { std.sys.Clock, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, sql.Db, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } fails { sql.Error } {
-    let opened = try std.sys.Unix.listen_with_mode(socket, 8, 0o600)
+    let opened = try std.sys.Unix.listen_with_mode(s.socket, 8, 0o600)
     let .Ok(listener) = move opened else { fail sql.Error.Connection }
     defer std.sys.Net.close_quiet(move listener)
     let told = try std.sys.Stdio.write_out("$READY\n")
     if told is .Err(_) { return }
     scope {
-        let watcher = fork { follow_console(socket, stop) }
-        loop {
-            let accepted = try std.sys.Unix.accept(listener)
-            let .Ok(fd) = move accepted else { break }
-            defer std.sys.Net.close_quiet(move fd)
-            try { bloody.bridge.serve(fd)? } catch {
-                std.sys.IoError { .. } | std.Malformed { .. } => std.sys.Stdio.eprintln("warning: a line lost its connection to the database")
-                e => std.sys.Stdio.eprintln("warning: couldn't roll back what a line left open: $e")
-            }
+        let watcher = fork { follow_console(s.socket, stop) }
+        match s.mode {
+            .Write => while serve_line(listener, 0) is .Served {}
+            .ReadOnly => provide { ReadOnly } { while serve_line(listener, 0) is .Served {} }
+            .Sandbox => while serve_sandbox(listener, s.idle_seconds) {}
         }
         std.tasks.Task.join_ok(move watcher)
     }
+}
+
+@derive(Copy)
+priv enum Waited { Served, Idle, Broken }
+
+/// Serve the next line. `idle_seconds` is how long to wait for it, or 0 for as long as it takes.
+priv fn serve_line(listener: std.os.Fd, idle_seconds: u64) -> Waited needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    if idle_seconds > 0 {
+        let came = try wait_for_line(listener, idle_seconds)
+        match came {
+            .Ok(true) => {}
+            .Ok(false) => return .Idle
+            .Err(_) => return .Broken
+        }
+    }
+    let accepted = try std.sys.Unix.accept(listener)
+    let .Ok(fd) = move accepted else { return .Broken }
+    defer std.sys.Net.close_quiet(move fd)
+    try { bloody.bridge.serve(fd)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => std.sys.Stdio.eprintln("warning: a line lost its connection to the database")
+        e => std.sys.Stdio.eprintln("warning: couldn't roll back what a line left open: $e")
+    }
+    .Served
+}
+
+/// Whether a line connects in time.
+priv fn wait_for_line(listener: std.os.Fd, seconds: u64) -> bool needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, std.os.Fd.borrow(listener), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    // Capped so that a silly setting can't overflow.
+    let deadline = std.sys.Clock.now() + std.num.min(seconds, 1_000_000_000) * 1_000_000_000
+    let came = false
+    // A wait can end early.
+    while !came {
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        came = std.sys.Poll.wait(mut poller, mut events, .Some(deadline - now))? > 0
+    }
+    std.sys.Poll.close(mut poller)?
+    came
+}
+
+/// Serve lines in one sandbox until it goes unused for too long or loses its connection, then tell
+/// the next line that uses the database. False when no more lines can come.
+///
+/// It begins with its first line, so that an unused console holds nothing.
+priv fn serve_sandbox(listener: std.os.Fd, idle_seconds: u64) -> bool needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    let first = try wait_for_line(listener, FOREVER)
+    if first is .Err(_) { return false }
+    // Never committed: the database also drops it when we exit.
+    let begun = try sql.Db.begin(.Deferred)
+    let .Ok(outer) = begun else { return serve_refusal(listener, UNREACHABLE) }
+    let why = LOST
+    provide { Sandbox(outer) } {
+        loop {
+            match serve_line(listener, idle_seconds) {
+                .Served => {}
+                .Idle => {
+                    why = "the sandbox went unused for ${describe_seconds(idle_seconds)}, so its changes were undone to release its locks. Run this again to start a new one"
+                    break
+                }
+                .Broken => return false
+            }
+            if !is_alive(outer) { break }
+        }
+    }
+    if (try sql.Db.rollback(outer)) is .Err(_) { why = LOST }
+    serve_refusal(listener, why)
+}
+
+const FOREVER: u64 = 1_000_000_000
+
+const LOST: str = "the sandbox lost its connection to the database, so its changes were undone. Run this again to start a new one"
+
+const UNREACHABLE: str = "a sandbox can't be started, because the database can't be reached"
+
+/// Serve lines until one uses the database, and refuse that one: it may count on changes that are gone.
+priv fn serve_refusal(listener: std.os.Fd, why: str) -> bool needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    let told: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    let more = refuse_until_told(listener, why, told)
+    let _ = std.sync.Mutex.into_inner(move told)
+    more
+}
+
+priv fn refuse_until_told(listener: std.os.Fd, why: str, told: view std.sync.Mutex<bool>) -> bool needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    provide { Refuse(why.clone(), told) } {
+        loop {
+            if serve_line(listener, 0) is .Broken { return false }
+            if told.with({ (mut t: bool) -> bool => t }) { return true }
+        }
+    }
+}
+
+/// Whether the transaction `outer` is still there.
+priv fn is_alive(outer: u64) -> bool needs { sql.Db } {
+    let answer = try {
+        // Any number but 0, which `sql` refuses. No line is running that could be using it.
+        sql.Db.run_savepoint(outer, .Save, 1)?
+        sql.Db.run_savepoint(outer, .Release, 1)?
+    }
+    answer is .Ok(_)
+}
+
+/// `15 minutes`, or `90 seconds`.
+pub fn describe_seconds(n: u64) -> str {
+    let (count, unit) = if n >= 60 && n % 60 == 0 { (n / 60, "minute") } else { (n, "second") }
+    "$count $unit${if count == 1 { "" } else { "s" }}"
 }
 
 /// Do as the console says on our input, and exit when it closes.

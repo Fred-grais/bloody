@@ -15,8 +15,8 @@ Each step should be usable or should settle a question. Tick items as they land.
 - [x] **8. Completion**, and Ctrl-R to search the history. What it leaves out is step 13.
 
 - [x] **9. Installing.** `sh tools/install.sh` builds `bloody` and puts it on the `PATH`, to use on any project.
-- [ ] **10. A record of what was run** outside development: time, environment, mode, entry and whether it succeeded. Never results or addresses. To settle first: other secrets typed into an entry would be recorded too.
-- [ ] **11. Safer sessions.** End a sandbox that sits idle, since it holds locks. Don't leave a script running when `bloody run` is killed.
+- [ ] **10. A record of what was run** (skipped for now) outside development: time, environment, mode, entry and whether it succeeded. Never results or addresses. To settle first: other secrets typed into an entry would be recorded too.
+- [x] **11. Safer sessions.** An idle sandbox is undone after 15 minutes, since it holds locks. Killing `bloody` stops what it was running, with the exceptions under "Not done" in `safety.md`.
 - [ ] **12. Checks on GitHub.** Run `tools/check.sh` on every push, with PostgreSQL, and test a TLS connection.
 - [ ] **13. The rest of completion:** `a.b.`, names inside `Type { ... }`, and commands.
 

@@ -100,9 +100,11 @@ Names come from `blood --json map --sig 'ROOT.*'`, one package at a time, when T
 
 `bloody run` opens the same session as a console, compiles the file as one entry (`Draft.script_source`), and runs it once. Declarations go to the top level of the generated file and statements into its `main` (`split_script`); each part keeps an empty line for every line of the other, so that errors can point into the script. A script differs from a line in three ways: the value isn't printed, it gets our standard input, and an unqualified name is completed only where the compiler reports it, since the same name can be a variable further on.
 
-## Ctrl-C
+## Ctrl-C and other signals
 
 While a line runs, the terminal sends the interrupt to every process in the console's group. The console watches for it instead of dying, the compiler or the line dies, the keeper ignores it, and the guard is in a group of its own. If a line was stopped, the console writes `stop` to the guard, which opens a second connection to cancel the query (`sql.pg` can't, and `sql.Db` can't be shared between threads).
+
+SIGTERM is passed on to the running program, and `bloody` ends after it with status 143. It is only watched while something runs, so that it ends an idle console as usual. SIGHUP isn't watched, because that would undo `nohup`. The keeper notices by itself that the console is gone, and ends the line it was running.
 
 When input isn't a terminal, entries are single lines and an interrupt ends the console.
 
@@ -117,6 +119,8 @@ When input isn't a terminal, entries are single lines and an interrupt ends the 
 | `console/database.blood` | Chooses the mode, starts the guard, gives lines the bridge and hides the address from them |
 | `guard/process.blood` | The guard: connects, then serves lines until the console ends |
 | `guard/policy.blood` | The read-only and sandbox rules, as layers around the connection |
+
+A sandbox is a transaction the guard begins when a line connects, and rolls back when no line has for `idle_seconds`. After each line it checks that the transaction is still there. Either way, the next line that uses the database is refused, and the one after it gets a new sandbox.
 
 ADR 0004 says why, and `docs/safety.md` what it guarantees.
 

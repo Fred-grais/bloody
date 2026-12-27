@@ -15,12 +15,15 @@ export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$HOME/.cache/blood}"
 
 cp -r "$work/shop" "$work/edited"
 XDG_STATE_HOME="$work/state3" python3 tools/test-terminal.py completing "$work/edited" > "$work/completing" 2>&1 & completing=$!
+# Looks for programs left running from its cache.
+XDG_CACHE_HOME="$work/cache4" python3 tools/test-terminal.py killing "$work/shop" > "$work/killing" 2>&1 & killing=$!
 python3 tools/test-terminal.py script "$work/shop" > "$work/script" 2>&1 & script=$!
 python3 tools/test-terminal.py stopping "$work/shop" > "$work/stopping" 2>&1 & stopping=$!
 failed=0
 XDG_STATE_HOME="$work/state2" python3 tools/test-terminal.py editing "$work/shop" || failed=1
 wait "$stopping" || failed=1
 wait "$script" || failed=1
+wait "$killing" || failed=1
 wait "$completing" || failed=1
-cat "$work/stopping" "$work/script" "$work/completing"
+cat "$work/stopping" "$work/script" "$work/killing" "$work/completing"
 [ "$failed" = 0 ]

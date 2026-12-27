@@ -73,12 +73,38 @@ test "statements that end a transaction are recognised" {
 }
 
 test "settings survive the trip through the command line" {
-    let s = Settings { socket: "/tmp/x", mode: .Sandbox, variable: "DATABASE_URL", timeout_seconds: 5 }
+    let s = Settings { socket: "/tmp/x", mode: .Sandbox, variable: "DATABASE_URL", timeout_seconds: 5, idle_seconds: 60 }
     assert Settings.from_args(s.to_args()) == .Some(s)
-    assert Settings.from_args(["/tmp/x", "readonly", "V", "5"]) is .None
+    assert Settings.from_args(["/tmp/x", "readonly", "V", "5", "60"]) is .None
 }
 
 test "connection settings keep those the address has" {
-    let s = Settings { socket: "", mode: .ReadOnly, variable: "V", timeout_seconds: 5 }
+    let s = Settings { socket: "", mode: .ReadOnly, variable: "V", timeout_seconds: 5, idle_seconds: 60 }
     assert connection_options("-c a=b", s) == "-c a=b -c default_transaction_read_only=on -c statement_timeout=5s"
+    s.mode = .Sandbox
+    assert connection_options("", s) == "-c statement_timeout=5s -c idle_in_transaction_session_timeout=90s"
+    s.idle_seconds = 0
+    assert connection_options("", s) == "-c statement_timeout=5s"
+}
+
+priv fn refuse_twice(told: view std.sync.Mutex<bool>) needs { sql.Db, std.sys.Stdio } {
+    provide { Refuse("gone", told) } {
+        assert (try insert("a")) == .Err(.Usage)
+        assert (try insert_in_tx("b", true)) == .Err(.Usage)
+    }
+}
+
+test "a refusal is explained once and changes nothing" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        setup()?
+        let told: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        refuse_twice(told)
+        assert std.sync.Mutex.into_inner(move told)
+        assert count()? == 1
+    }
+}
+
+test "idle times are put in words" {
+    assert describe_seconds(900) == "15 minutes" && describe_seconds(60) == "1 minute"
+    assert describe_seconds(90) == "90 seconds" && describe_seconds(1) == "1 second"
 }

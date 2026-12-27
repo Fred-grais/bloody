@@ -19,6 +19,8 @@ test "mistakes in the file are reported" {
     assert problem("[development]\nservice = []", .None).contains("unknown setting `service`")
     assert problem("[development]\nservices = 's.Log'", .None).contains("must be a list")
     assert problem("[development]\nservices = [1]", .None).contains("only hold strings")
+    assert problem("[development]\nidle_seconds = -1", .None).contains("between 0 and")
+    assert problem("[development]\nidle_seconds = '5'", .None).contains("whole number")
     assert problem("[development", .None).contains("line 1")
 }
 

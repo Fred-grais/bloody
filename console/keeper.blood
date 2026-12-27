@@ -5,7 +5,8 @@
 ///
 /// For each line it forks. The child loads the line and runs it. If the line succeeds, the child
 /// takes over as the keeper and the parent exits. If it fails or crashes, the child is gone and the
-/// parent carries on with every variable as it was before the line.
+/// parent carries on with every variable as it was before the line. If the console goes away, so does
+/// the line it was waiting for.
 namespace bloody.console
 
 /// The exported function that runs a line.
@@ -99,6 +100,10 @@ static void keep(int fd) {
         } else {
             char byte;
             close(won[1]);
+            /* The console says nothing while a line runs, so this means it is gone. */
+            struct pollfd news[2] = { { won[0], POLLIN, 0 }, { fd, POLLIN, 0 } };
+            while (poll(news, 2, -1) < 0) {}
+            if (!news[0].revents) kill(child, SIGTERM);
             ssize_t got = read(won[0], &byte, 1);
             close(won[0]);
             if (got == 1) _exit(0);

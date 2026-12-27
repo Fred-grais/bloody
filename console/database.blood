@@ -36,7 +36,7 @@ priv fn start_guard_if_needed(e: Environment, mode: bloody.guard.Mode, socket: O
 } fails { GuardError, std.sys.IoError } {
     let .Some(variable) = e.database else { return .None }
     let .Some(path) = socket else { return .None }
-    let settings = bloody.guard.Settings { socket: path.clone(), mode, variable: variable.clone(), timeout_seconds: e.timeout_seconds }
+    let settings = bloody.guard.Settings { socket: path.clone(), mode, variable: variable.clone(), timeout_seconds: e.timeout_seconds, idle_seconds: e.idle_seconds }
     let started = try { start_guard(settings, work_dir)? } catch {
         GuardError { .. } => {
             discard_folder(std.path.parent(path) ?? path)

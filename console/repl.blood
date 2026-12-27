@@ -111,6 +111,9 @@ pub fn run(project: Project, options: Options, script: Option<Script>, cache: st
         if started.is_protected() && started.database is .Some(_) && !started.services.is_empty() {
             std.sys.Stdio.write_out("The mode applies to the database only. Other services act for real.\n")?
         }
+        if mode is .Sandbox && started.idle_seconds > 0 {
+            std.sys.Stdio.write_out("The sandbox is undone when you leave, or after ${bloody.guard.describe_seconds(started.idle_seconds)} without using it.\n")?
+        }
         if !started.services.is_empty() || started.database is .Some(_) {
             // The first compile of large packages takes seconds; later ones reuse it.
             std.sys.Stdio.write_out("Preparing services...\n")?
@@ -162,7 +165,11 @@ pub fn run(project: Project, options: Options, script: Option<Script>, cache: st
             code => {
                 // One that came too late to stop the last line mustn't stop this one.
                 let _ = was_interrupted(interrupts)
-                if evaluate(mut s, mut keeper, interrupts, code)? is .Stopped { report_stop("line", mut guard) }
+                match evaluate(mut s, mut keeper, interrupts, code)? {
+                    .Done { .. } => {}
+                    .Stopped => report_stop("line", mut guard)
+                    .Leaving { status } => return status
+                }
             }
         }
     }
@@ -190,6 +197,7 @@ priv fn run_script(mut s: Session, mut guard: Option<std.sys.IoChild>, interrupt
             report_stop("script", mut guard)
             130
         }
+        .Leaving { status } => status
     }
 }
 
@@ -204,6 +212,8 @@ priv enum Ended {
     Done { status: u8 },
     /// By Ctrl-C.
     Stopped,
+    /// We were told to end, and ended it too.
+    Leaving { status: u8 },
 }
 
 priv fn ended(signal: u64) -> Ended needs { std.sys.Stdio } {
@@ -466,7 +476,7 @@ priv struct Report {
 }
 
 /// Run the compiled entry in the project's folder, with our own input and output.
-priv fn launch(s: Session, args: Vec<str>) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn launch(s: Session, args: Vec<str>) -> Ended needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
     let cmd = std.sys.command(s.binary)
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.cwd = s.project.dir.clone()
@@ -478,8 +488,27 @@ priv fn launch(s: Session, args: Vec<str>) -> Ended needs { std.sys.Process, std
     options.stdin = if s.reads_input { .Inherit } else { .Null }
     options.stdout = .Inherit
     options.stderr = .Inherit
+    // Being told to end must not leave it running without us. SIGKILL gives us no chance, and a closed
+    // terminal tells it directly. Watching for SIGHUP would undo `nohup`.
+    let endings = std.sys.Signals.open([.Term])?
+    defer close_interrupts(.Some(move endings))
     let child = std.sys.spawn_io(cmd, options)?
-    match std.sys.IoChild.wait(move child)? {
+    let told: Option<std.sys.Signal> = .None
+    loop {
+        // Returns as soon as it ends.
+        let waited = try std.sys.IoChild.wait_within(mut child, 100_000_000)
+        // Failing to look is left for the last wait to report.
+        if !(waited is .Ok(.None)) { break }
+        if told is .Some(_) { continue }
+        let got: Option<Option<std.sys.Signal>> = try std.sys.Signals.try_recv(endings)
+        told = got ?? Option<std.sys.Signal>.None
+        if told is .Some(signal) && (try std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), signal.number())) is .Err(_) {
+            std.sys.Stdio.eprintln("warning: couldn't stop what was running")
+        }
+    }
+    let exit = std.sys.IoChild.wait(move child)?
+    if told is .Some(signal) { return .Leaving { status: (128 + signal.number()).to_u8() } }
+    match exit {
         .Code { code } => .Done { status: code }
         .Signal { number } => ended(number.to_u64())
         .Unknown => .Done { status: 1 }

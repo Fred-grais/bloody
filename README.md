@@ -59,7 +59,7 @@ For a database, name the environment variable that holds its address (`postgres:
 database = "DATABASE_URL"
 ```
 
-Lines never see the address. Outside `development` the database is read-only, unless you add `--write`, or `--sandbox` to undo everything at the end.
+Lines never see the address. Outside `development` the database is read-only, unless you add `--write`, or `--sandbox` to undo everything at the end, or after 15 minutes without using it (`idle_seconds = 900`).
 
 `bloody console --env production` picks the second list. Each service is written as it would be inside `provide { ... }`.
 
