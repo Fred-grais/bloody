@@ -173,13 +173,13 @@ if command -v openssl > /dev/null; then
       DATABASE_URL="postgres://owner:$password@$1:$port/postgres?sslmode=$2" "$bloody" console "$work/notes" --env production 2>&1 || true
   }
   printf '[production]\ndatabase = "DATABASE_URL"\n' > "$work/notes/console.toml"
-  sh tools/make-test-ca.sh "$work/stranger"
+  sh tools/make-test-ca.sh "$work/stranger" "a stranger"
   certify "$work/stranger" 1
   for mode in prefer require verify-full; do
     through_tls localhost "$mode" > "$work/tls"
     grep -q "certificate must come from an authority" "$work/tls" || { cat "$work/tls" >&2; fail "sslmode=$mode accepted a stranger, or didn't explain"; }
   done
-  grep -q 'unknown ca' "$work/server.log" || fail "the stranger was refused for another reason"
+  grep -q 'unknown ca' "$work/server.log" || { tail -3 "$work/server.log" >&2; fail "the stranger was refused for another reason"; }
   if [ -n "${BLOODY_TEST_CA:-}" ]; then
     certify "$BLOODY_TEST_CA" 2
     for mode in prefer require verify-full; do
@@ -188,6 +188,11 @@ if command -v openssl > /dev/null; then
     done
     through_tls 127.0.0.1 require > "$work/tls"
     ! grep -q '^=>' "$work/tls" || fail "a certificate for another name was accepted"
+    # One that only shares its name with the trusted authority.
+    sh tools/make-test-ca.sh "$work/impostor"
+    certify "$work/impostor" 3
+    through_tls localhost require > "$work/tls"
+    grep -q "certificate must come from an authority" "$work/tls" || { cat "$work/tls" >&2; fail "an impostor was accepted"; }
   else
     echo "SKIPPED: connecting to a trusted server with TLS, because BLOODY_TEST_CA isn't set"
   fi
