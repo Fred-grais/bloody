@@ -1,0 +1,26 @@
+{
+  "name": "bloody",
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/bloody",
+  "postCreateCommand": "for i in 1 2 3 4 5; do curl -fsSL https://claude.ai/install.sh | bash && break || sleep 15; done && npx ctx7 setup && curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh | sh && rtk init -g && [ -f apps/backend/Gemfile ] && (cd apps/backend && bundle install) || true && [ -f apps/frontend/package.json ] && (cd apps/frontend && corepack enable && pnpm install) || true && sh tools/setup.sh",
+  "remoteEnv": {
+    "PATH": "/home/vscode/.blood/bin:${containerEnv:PATH}"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "lts"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+      ],
+      "settings": {
+        "editor.formatOnSave": true
+      }
+    }
+  },
+
+  "forwardPorts": []
+}

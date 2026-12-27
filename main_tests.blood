@@ -1,0 +1,14 @@
+namespace bloody
+
+test "no arguments shows help" {
+    assert parse_command([]) == .Help
+}
+
+test "flags are recognised" {
+    assert parse_command(["--help"]) == .Help
+    assert parse_command(["--version"]) == .Version
+}
+
+test "anything else is reported by name" {
+    assert parse_command(["--nope"]) == .Unknown("--nope")
+}

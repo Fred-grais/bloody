@@ -1,0 +1,14 @@
+# Blood notes
+
+Surprises met in this project that the official guide doesn't make obvious. Checked on 0.0.25.
+
+- **List literals need a type.** `let xs = [1, 2, 3]` is refused with `untyped_literal`. Write `[1u64, 2, 3]` or annotate the binding. Console users will hit this constantly, so step 1 should consider a friendlier message.
+- **`sql.ReadOnly` doesn't make a connection read-only.** See `safety.md`.
+- **`blood pkg add` changes nothing at first** for packages that need host access. It prints `Dep` and `Grant` lines to paste into `package.blood`; then run `blood pkg lock`. When several packages are added, keep one `Grant` per target package.
+- **`blood check --json` reports diagnostics as preformatted strings**, not as structured fields. Mapping an error back to what the user typed means parsing `file:line:column`.
+- **Hot loading needs a matching pair.** Build the host with `--export-rt` and images with `--emit dylib --state-type TYPE`, using the same Blood version. We called `dlopen` through a small C shim. `--export-rt` isn't listed in `blood build -h`.
+- **`std.hot.box_take` traps on a type mismatch.** `try_box_take` returns `.None` instead.
+
+## Upgrading the toolchain
+
+Change `toolchain` in `package.blood`, run `sh tools/setup.sh`, follow `blood guide upgrading`, then `blood pkg update` once we have dependencies. Re-measure the numbers in `architecture.md` and correct this file.

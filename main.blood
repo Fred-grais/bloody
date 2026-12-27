@@ -1,0 +1,36 @@
+namespace bloody
+
+pub const VERSION: str = "0.1.0"
+
+const USAGE: str = """
+usage: bloody [--help | --version]
+
+An interactive console for Blood projects. The console itself is not built yet:
+see docs/roadmap.md.
+"""
+
+/// What the command line asked for.
+@derive(Eq, Show)
+pub enum Command {
+    Help,
+    Version,
+    Unknown(str),
+}
+
+pub fn parse_command(args: [str]) -> Command {
+    if args.len() == 0 { return .Help }
+    match args[0] {
+        "--help" => .Help
+        "--version" => .Version
+        _ => .Unknown(args[0].clone())
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    match parse_command(args) {
+        .Help => { std.sys.Stdio.write_out(USAGE)?; 0 }
+        .Version => { std.sys.Stdio.write_out("bloody $VERSION\n")?; 0 }
+        .Unknown(arg) => { std.sys.Stdio.eprintln("bloody: unknown argument '$arg' (try --help)"); 2 }
+    }
+}

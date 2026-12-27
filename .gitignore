@@ -1,0 +1,13 @@
+.blood/
+/bloody
+*.o
+*.so
+*.dylib
+
+# Linked by tools/setup.sh to the skill shipped with the pinned toolchain
+.claude/skills/blood
+.claude/settings.local.json
+
+# Never commit credentials
+.env
+.env.*
