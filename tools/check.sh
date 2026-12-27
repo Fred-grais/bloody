@@ -28,5 +28,9 @@ wait "$postgres" || failed="$failed postgres"
 wait "$scripts" || failed="$failed scripts"
 wait "$install" || failed="$failed install"
 wait "$terminal" || failed="$failed terminal"
+# `bloody` is a program, so it is left out.
+rm "$out/bloody"
 cat "$out/unit" "$out/console" "$out/services" "$out/variables" "$out/postgres" "$out/terminal" "$out/scripts" "$out/install"
+# For GitHub, where everything a test could need is installed.
+if [ -n "${BLOODY_NO_SKIPS:-}" ] && grep -q "^SKIPPED" "$out"/*; then failed="$failed skipped-tests"; fi
 [ -z "$failed" ] || { echo "FAILED:$failed" >&2; exit 1; }

@@ -17,7 +17,7 @@ Each step should be usable or should settle a question. Tick items as they land.
 - [x] **9. Installing.** `sh tools/install.sh` builds `bloody` and puts it on the `PATH`, to use on any project.
 - [ ] **10. A record of what was run** (skipped for now) outside development: time, environment, mode, entry and whether it succeeded. Never results or addresses. To settle first: other secrets typed into an entry would be recorded too.
 - [x] **11. Safer sessions.** An idle sandbox is undone after 15 minutes, since it holds locks. Killing `bloody` stops what it was running, with the exceptions under "Not done" in `safety.md`.
-- [ ] **12. Checks on GitHub.** Run `tools/check.sh` on every push, with PostgreSQL, and test a TLS connection.
+- [ ] **12. Checks on GitHub.** `.github/workflows/check.yml` runs `tools/check.sh` on every push, on x86-64 and arm64, with PostgreSQL and TLS. Written, but it has yet to run there.
 - [ ] **13. The rest of completion:** `a.b.`, names inside `Type { ... }`, and commands.
 
 ## Open questions

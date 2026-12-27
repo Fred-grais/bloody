@@ -47,10 +47,12 @@ pub fn run(s: Settings) -> u8 needs {
     std.sys.Unix, std.tasks.Tasks
 } {
     let .Some(url) = std.sys.Env.var(s.variable) else { return complain("the environment variable ${s.variable} is not set") }
+    let help = ""
     let done = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
         let parsed = try pg.Config.from_url(url)
         // The error could quote the address, so leave it out.
         let .Ok(config) = parsed else { return complain("${s.variable} is not a PostgreSQL address this client understands") }
+        help = why_unreachable(config.sslmode is .Disable)
         // Unique, so that stopping our queries can't stop another console's.
         let .Ok(id) = try std.sys.Random.bytes(8) else { return complain("no random numbers") }
         config.application_name = "bloody ${std.enc.hex_str(id)}"
@@ -69,8 +71,15 @@ pub fn run(s: Settings) -> u8 needs {
     }
     match done {
         .Ok(_) => 0
+        .Err(.Connection) => complain("can't connect to the database in ${s.variable}$help")
         .Err(e) => complain("the database in ${s.variable} can't be used: $e")
     }
+}
+
+/// The usual reasons, because the client doesn't tell us which one it was.
+pub fn why_unreachable(plain: bool) -> str {
+    let tls = if plain { "" } else { " If it uses TLS, its certificate must come from an authority this computer trusts." }
+    ". Check the address, the user and the password.$tls"
 }
 
 priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {

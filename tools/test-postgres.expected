@@ -43,6 +43,6 @@ status 1
 3 then 4
 status 0
 # wrong password
-bloody: the database in DATABASE_URL can't be used: Error.Connection
+bloody: can't connect to the database in DATABASE_URL. Check the address, the user and the password.
 # address in the file
 bloody: console.toml: `database` in [development] must be the name of an environment variable that holds the address, not the address

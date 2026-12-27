@@ -33,7 +33,7 @@ Blood is newer than most training data and breaks compatibility between releases
 | Time a changed entry; run after touching `bridge/` | `sh tools/time-entry.sh` |
 | Finish gate, required before calling work done | `sh tools/check.sh` |
 
-`blood` lives in `~/.blood/bin`. There is no formatter yet; match the surrounding code.
+`blood` lives in `~/.blood/bin`. GitHub runs the finish gate on every push, and fails if a test was skipped. There is no formatter yet; match the surrounding code.
 
 ## Read before changing
 

@@ -3,6 +3,8 @@
 #
 # Needs initdb, pg_ctl and psql: on PATH, in /usr/lib/postgresql/*/bin (Debian's `postgresql`
 # package), or in the folder named by BLOODY_PG_BIN. Without them it is skipped, and says so.
+# The TLS part needs openssl. It can only test a server that is trusted if BLOODY_TEST_CA names a
+# folder made by make-test-ca.sh, whose ca.crt this computer trusts.
 set -eu
 cd "$(dirname "$0")/.."
 bin=${BLOODY_PG_BIN:-}
@@ -10,13 +12,16 @@ if [ -z "$bin" ] && command -v initdb > /dev/null; then bin=$(dirname "$(command
 if [ -z "$bin" ]; then for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && bin=$d; done; fi
 if [ -z "$bin" ]; then echo "SKIPPED: PostgreSQL tests, because there is no initdb. Read-only mode was not tested against a server."; exit 0; fi
 
+command -v blood > /dev/null || { echo "test-postgres: blood is not on the PATH" >&2; exit 1; }
 work=$(mktemp -d)
 trap '"$bin/pg_ctl" -D "$work/data" -m immediate stop > /dev/null 2>&1 || true; rm -rf "$work"' EXIT
+# Without this, a console that ends early would kill us before we clean up.
+trap 'exit 1' HUP INT TERM PIPE
 password=correct-horse-battery
 port=$((20000 + $$ % 20000))
 printf %s "$password" > "$work/pw"
 "$bin/initdb" -D "$work/data" -U owner --pwfile="$work/pw" -A scram-sha-256 -E UTF8 --locale=C > "$work/initdb.log" 2>&1 || { cat "$work/initdb.log" >&2; exit 1; }
-"$bin/pg_ctl" -D "$work/data" -w -l "$work/server.log" -o "-p $port -k $work -c listen_addresses=127.0.0.1 -c fsync=off" start > /dev/null || { cat "$work/server.log" >&2; exit 1; }
+"$bin/pg_ctl" -D "$work/data" -w -l "$work/server.log" -o "-p $port -k $work -c listen_addresses=localhost -c fsync=off" start > /dev/null || { cat "$work/server.log" >&2; exit 1; }
 db() { PGPASSWORD=$password "$bin/psql" -h 127.0.0.1 -p "$port" -U owner -d postgres -Atqc "$1"; }
 
 cp -r examples/notes "$work/notes"
@@ -151,6 +156,45 @@ line 'count()' '^=> 3' 2
 exec 4>&-
 wait "$idle" || fail "the idle console failed"
 rows 3 "an idle sandbox kept a change"
+
+# TLS: a server is only used if an authority this computer trusts vouches for its name.
+if command -v openssl > /dev/null; then
+  # Give the server a certificate for `localhost`, signed by the authority in folder $1.
+  certify() {
+    printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n' > "$work/ext"
+    (umask 077; openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost -keyout "$work/data/server.key" -out "$work/csr" 2> /dev/null)
+    openssl x509 -req -in "$work/csr" -CA "$1/ca.crt" -CAkey "$1/ca.key" -set_serial "$2" -days 2 -extfile "$work/ext" -out "$work/data/server.crt" 2> /dev/null
+    db "ALTER SYSTEM SET ssl = on" && db "SELECT pg_reload_conf()" > /dev/null
+    sleep 0.5
+    [ "$(db 'SHOW ssl')" = on ] || { cat "$work/server.log" >&2; fail "the server doesn't offer TLS"; }
+  }
+  # What a line sees through TLS, connecting to host $1 with sslmode $2.
+  through_tls() {
+    echo 'sql"SELECT version FROM pg_stat_ssl WHERE pid = pg_backend_pid()".scalar<str>()' |
+      DATABASE_URL="postgres://owner:$password@$1:$port/postgres?sslmode=$2" "$bloody" console "$work/notes" --env production 2>&1 || true
+  }
+  printf '[production]\ndatabase = "DATABASE_URL"\n' > "$work/notes/console.toml"
+  sh tools/make-test-ca.sh "$work/stranger"
+  certify "$work/stranger" 1
+  for mode in prefer require verify-full; do
+    through_tls localhost "$mode" > "$work/tls"
+    grep -q "certificate must come from an authority" "$work/tls" || { cat "$work/tls" >&2; fail "sslmode=$mode accepted a stranger, or didn't explain"; }
+  done
+  grep -q 'unknown ca' "$work/server.log" || fail "the stranger was refused for another reason"
+  if [ -n "${BLOODY_TEST_CA:-}" ]; then
+    certify "$BLOODY_TEST_CA" 2
+    for mode in prefer require verify-full; do
+      through_tls localhost "$mode" > "$work/tls"
+      grep -q '^=> TLSv1' "$work/tls" || { cat "$work/tls" >&2; tail -3 "$work/server.log" >&2; fail "sslmode=$mode can't use a trusted server"; }
+    done
+    through_tls 127.0.0.1 require > "$work/tls"
+    ! grep -q '^=>' "$work/tls" || fail "a certificate for another name was accepted"
+  else
+    echo "SKIPPED: connecting to a trusted server with TLS, because BLOODY_TEST_CA isn't set"
+  fi
+else
+  echo "SKIPPED: TLS, because there is no openssl"
+fi
 
 # The password must not have reached any file or message of ours.
 rm "$work/notes/console.toml"

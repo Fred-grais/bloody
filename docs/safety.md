@@ -23,13 +23,14 @@ Until that changes, treat production use as a risk the operator accepts knowingl
 8. **Stopping.** Ctrl-C ends the line's process, and the guard cancels its query on the server. A write may already have been committed by then, and the console says so. A SQLite query can't be cancelled: it runs to its end, and the next line waits.
 9. **History** is a file per project under `~/.local/state/bloody/history`, readable only by its owner. It holds what was typed, never results. Entries that start with a space or contain an address with a password aren't saved, but **other secrets aren't recognised**. `history = false` turns it off for an environment.
 
+10. **TLS** always checks the server's certificate and name, whatever `sslmode` says, unless it is `disable`. Blood accepts only authorities in the system's store, so a server with a self-signed certificate, or one from a provider's private authority, is refused until that authority is installed there. `prefer`, the default, still falls back to no encryption when the server offers none: use `verify-full`.
+
 A project shouldn't rely on this alone. **Use a database role that can't write**: a function that runs with its owner's rights, or a server-side effect such as `pg_terminate_backend`, isn't stopped by a read-only transaction.
 
 ## Not done
 
 - Killing `bloody` with SIGKILL, or with SIGHUP sent to it alone, leaves a script or a line without variables running, though without its database: the guard ends with `bloody`. SIGTERM, Ctrl-C and closing the terminal stop both.
 - There is no record of what was run.
-- TLS connections are untested.
 
 ## What this doesn't protect against
 
