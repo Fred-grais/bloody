@@ -52,7 +52,7 @@ visit" ] || { echo "test-console: an entry didn't run exactly once" >&2; exit 1;
 [ "$(ls -A "$work/shop" | tr '\n' ' ')" = "console.toml main.blood package.blood visits.txt " ] || { echo "test-console: the project folder was changed" >&2; exit 1; }
 
 # An edit made while the console is open applies to the next line.
-{ echo 'pen()'; sleep 2; sed -i.bak 's/"pen"/"quill"/' "$work/shop/main.blood"; rm "$work/shop/main.blood.bak"; echo 'pen()'; } |
+{ echo 'pen()'; sh tools/wait-for.sh '^=> Item' "$work/edit"; sed -i.bak 's/"pen"/"quill"/' "$work/shop/main.blood"; rm "$work/shop/main.blood.bak"; echo 'pen()'; } |
   "$bloody" console "$work/shop" > "$work/edit" 2>&1
 grep -q 'quill' "$work/edit" || { echo "test-console: an edit was not picked up" >&2; cat "$work/edit" >&2; exit 1; }
 # The same line, with another environment's services.

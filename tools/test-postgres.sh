@@ -135,8 +135,7 @@ exec 4> "$work/idle"
 # Send a line, and wait until this many lines of output match.
 line() {
   echo "$1" >&4
-  tries=0
-  until [ "$(grep -c "$2" "$work/idled")" -ge "$3" ]; do tries=$((tries + 1)); [ "$tries" -lt 200 ] || { cat "$work/idled" >&2; fail "no answer to $1"; }; sleep 0.1; done
+  sh tools/wait-for.sh "$2" "$work/idled" "$3" || fail "no answer to $1"
 }
 holding() { db "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'bloody%' AND state LIKE 'idle in transaction%'"; }
 [ "$(holding)" = 0 ] || fail "a sandbox holds a transaction before it is used"
@@ -207,8 +206,7 @@ mkfifo "$work/in"
 pid=$!
 exec 3> "$work/in"
 echo 'count()' >&3
-tries=0
-until grep -q '=> 3' "$work/killed"; do tries=$((tries + 1)); [ "$tries" -lt 100 ] || fail "no answer before the kill"; sleep 0.1; done
+sh tools/wait-for.sh '=> 3' "$work/killed" || fail "no answer before the kill"
 kill -9 "$pid"
 wait "$pid" 2>/dev/null || true
 exec 3>&-

@@ -50,7 +50,8 @@ diff -u tools/test-variables.expected "$work/clean"
 [ "$(cat "$work/shop/visits.txt")" = "visit" ] || { echo "test-variables: a line didn't run exactly once" >&2; exit 1; }
 
 # A value whose type has changed is refused, not misread. Others survive the edit.
-{ echo 'let p = pen()'; echo 'let k = 7u64'; echo 'p.cents'; sleep 3
+rm "$work/got"
+{ echo 'let p = pen()'; echo 'let k = 7u64'; echo 'p.cents'; sh tools/wait-for.sh '^=> 250' "$work/got"
   sed -i.bak 's/pub name: str,/pub name: str,\n    pub weight: u64,/; s/name: "pen"/name: "pen", weight: 3/' "$work/shop/main.blood"
   echo 'p.cents'; echo 'k + 1'; echo 'let p = pen()'; echo 'p.weight'; } |
   "$bloody" console "$work/shop" > "$work/got" 2>&1

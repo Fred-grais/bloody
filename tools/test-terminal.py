@@ -19,7 +19,7 @@ class Console:
         fcntl.ioctl(self.fd, TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
         self.seen = ""
 
-    def expect(self, wanted, seconds=40):
+    def expect(self, wanted, seconds=90):
         """Wait for text that follows what earlier calls consumed, colours and cursor moves aside."""
         end = time.time() + seconds
         while True:
@@ -40,7 +40,7 @@ class Console:
     def type(self, keys):
         os.write(self.fd, keys.encode())
 
-    def run(self, keys, wanted, seconds=40):
+    def run(self, keys, wanted, seconds=90):
         """Type an entry and wait for its result, then for the prompt."""
         self.type(keys + "\r")
         self.expect("\r\n")
@@ -61,6 +61,10 @@ class Console:
                 assert os.waitstatus_to_exitcode(got) == status, f"exit status {got}"
                 return
         sys.exit("test-terminal: the console didn't end")
+
+def endless(value):
+    """An entry that says when it runs, and never ends."""
+    return '{ std.sys.Stdio.write_out("started\\n")?; loop { if ' + value + ' == 0 { break } } }'
 
 def running(folder):
     """The programs being run from `folder`."""
@@ -112,10 +116,10 @@ def stopping(shop, _):
     c = Console(shop)
     c.expect("> ")
     c.run("let kept = 5", "=> 5")
-    for entry in ["loop { if pen().cents == 0 { break } }", "loop { if kept == 0 { break } }"]:
+    for entry in [endless("pen().cents"), endless("kept")]:
         c.type(entry + "\r")
         c.expect("\r\n")
-        time.sleep(4)
+        c.expect("started")
         c.type(CTRL_C)
         c.expect("stopped.", 5)
         c.expect("> ")
@@ -135,9 +139,11 @@ def database(notes, _):
     c = Console(notes, "--env", "slow")
     c.expect("> ")
     c.run("count()", "=> ")
-    c.type('sql"SELECT 1::bigint FROM pg_sleep(60)".scalar<i64>()\r')
+    c.type('{ std.sys.Stdio.write_out("started\\n")?; sql"SELECT 1::bigint FROM pg_sleep(60)".scalar<i64>()? }\r')
     c.expect("\r\n")
-    time.sleep(4)
+    c.expect("started")
+    # Time for the query to reach the server.
+    time.sleep(1)
     c.type(CTRL_C)
     c.expect("stopped.", 5)
     c.expect("> ")
@@ -199,9 +205,9 @@ def killing(shop, _):
     Without a terminal, which would end everything itself when it closes.
     """
     path = os.path.join(os.path.dirname(shop), "forever.bloody")
-    with open(path, "w") as f: f.write('std.sys.Stdio.write_out("started\\n")?\nloop { if pen().cents == 0 { break } }\n')
-    line = 'std.sys.Stdio.write_out("started\\n")\nloop { if pen().cents == 0 { break } }\n'
-    kept = 'let kept = 5\nstd.sys.Stdio.write_out("started\\n")\nloop { if kept == 0 { break } }\n'
+    with open(path, "w") as f: f.write(endless("pen().cents") + "\n")
+    line = endless("pen().cents") + "\n"
+    kept = "let kept = 5\n" + endless("kept") + "\n"
     for args, typed, sig, status in [(["run", path, shop], "", signal.SIGTERM, 143),
                                      (["console", shop], line, signal.SIGTERM, 143),
                                      (["console", shop], kept, signal.SIGKILL, -signal.SIGKILL)]:
@@ -209,8 +215,6 @@ def killing(shop, _):
         p.stdin.write(typed.encode())
         p.stdin.flush()
         while p.stdout.readline().strip() != b"started": assert p.poll() is None, args
-        # The endless line has yet to compile.
-        if typed: time.sleep(4)
         assert running(os.environ["XDG_CACHE_HOME"]), "nothing to kill"
         p.send_signal(sig)
         got = p.wait(10)
