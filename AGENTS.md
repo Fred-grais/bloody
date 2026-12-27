@@ -31,6 +31,7 @@ Blood is newer than most training data and breaks compatibility between releases
 | Test safety on a real PostgreSQL, if installed | `sh tools/test-postgres.sh` |
 | Copy `bridge/` into the console after changing it | `sh tools/embed-bridge.sh` |
 | Time a changed entry; run after touching `bridge/` | `sh tools/time-entry.sh` |
+| Redraw the README's pictures after changing what the console prints | `python3 tools/make-images.py` |
 | Finish gate, required before calling work done | `sh tools/check.sh` |
 
 `blood` lives in `~/.blood/bin`. GitHub runs the finish gate on every push, and fails if a test was skipped. There is no formatter yet; match the surrounding code.
