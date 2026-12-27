@@ -3,5 +3,13 @@ Package {
     version: "0.1.0"
     entry: "bloody.main"
     toolchain: "0.0.25"
-    caps: [.Env, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
 }

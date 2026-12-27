@@ -1,6 +1,6 @@
 # Architecture
 
-Nothing here is built yet. "Measured" facts come from throwaway experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
+The database bridge (`bridge/`) is built; the rest is not. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
 
 ## The problem
 
@@ -13,6 +13,7 @@ Blood is compiled ahead of time and has no `eval`. A console therefore has to co
 | Compile and run a changed entry that calls the project's own functions (`blood run --dev`) | about 0.4 s |
 | Same, using only the `sql` interface package | about 0.23 s |
 | Same, with the SQLite engine (`sql.sqlite`) linked in | about 9.3 s |
+| Same, querying SQLite in another process through the bridge (`tools/time-entry.sh`) | about 0.3 s |
 | Build a small hot-load image (`blood build --dev --emit dylib`) | about 0.3 s |
 | Pass a struct holding a `Vec<str>` from one hot-loaded image to a second, separately built one via `std.hot` | works |
 | Same, after changing the struct's fields | trap, process exits 101 |
@@ -34,7 +35,25 @@ Two consequences:
 
 - **Console.** Long-lived. Reads input, wraps it in a generated source file, calls `blood`, shows diagnostics. It is the only process with credentials and a driver.
 - **Worker.** Loads each entry image with `dlopen` and keeps variables in `std.hot` handles. If an entry traps, the worker dies and variables are lost, but the console and its connection survive.
-- **Entry image.** Contains the user's code and a small layer implementing `sql.Db` that forwards calls to the console. `sql.Db` is an ordinary Blood service, so project functions declared `needs { sql.Db }` should run unchanged.
+- **Entry image.** Contains the user's code and a small layer implementing `sql.Db` that forwards calls to the console. `sql.Db` is an ordinary Blood service, so project functions declared `needs { sql.Db }` run unchanged.
+
+## The database bridge
+
+| File | Role |
+|---|---|
+| `bridge/wire.blood` | Requests and replies as bytes. Raise `PROTOCOL` when an encoding changes |
+| `bridge/frame.blood` | Length-prefixed frames over a socket, 64 MiB at most |
+| `bridge/client.blood` | `Remote(path)`, the `sql.Db` layer an entry provides |
+| `bridge/server.blood` | `serve(fd)`, which runs an entry's calls on the database in scope |
+
+Behaviour to rely on:
+
+- Neither side names a driver. Policy layers such as `sql.ReadOnly` go around `serve`, where the entry can't remove them.
+- An entry can only use transactions it began on its own connection. Any still open when it disconnects are rolled back, and `serve` fails if that rollback does.
+- After a transport failure, the entry's connection stays unusable and every call fails `Connection`. If that happens during a commit, the entry can't know whether it took effect.
+- A result over 64 MiB fails with `Usage`, after the statement has run.
+
+Limits so far: `serve` handles one connection and blocks while a query runs, so killing an entry doesn't cancel its query. Services specific to a driver, such as `sql.sqlite.Sqlite` or `sql.pg.Pg`, don't cross the bridge.
 
 ## Session variables
 
@@ -44,10 +63,9 @@ Changing the type of stored state makes `std.hot` trap. Compare the `--state-typ
 
 ## Unproven, in order of risk
 
-1. The forwarding `sql.Db` layer. The interface suggests it works; nobody has built it. Transactions and errors must cross the process boundary correctly.
-2. Finding the type of `x` in `let x = expr` so it can be re-declared.
-3. Where the generated file lives. An entry inside the project's package can call its public functions (measured). Writing into the user's source tree is intrusive; a separate workspace may avoid it. `priv` items are out of reach either way unless we find another route.
-4. Which of the project's own services a console should provide, and how a project declares them.
+1. Finding the type of `x` in `let x = expr` so it can be re-declared.
+2. Where the generated file lives. An entry inside the project's package can call its public functions (measured). Writing into the user's source tree is intrusive; a separate workspace may avoid it. `priv` items are out of reach either way unless we find another route.
+3. Which of the project's own services a console should provide, and how a project declares them.
 
 ## Production
 

@@ -8,6 +8,8 @@ Surprises met in this project that the official guide doesn't make obvious. Chec
 - **`blood check --json` reports diagnostics as preformatted strings**, not as structured fields. Mapping an error back to what the user typed means parsing `file:line:column`.
 - **Hot loading needs a matching pair.** Build the host with `--export-rt` and images with `--emit dylib --state-type TYPE`, using the same Blood version. We called `dlopen` through a small C shim. `--export-rt` isn't listed in `blood build -h`.
 - **`std.hot.box_take` traps on a type mismatch.** `try_box_take` returns `.None` instead.
+- **A `linear` struct can't be captured by `fork`**, even read-only. Keep the pieces a task needs in separate locals.
+- **A layer's `let` can't share a name with one of its operations.** The error is `duplicate member`.
 
 ## Upgrading the toolchain
 

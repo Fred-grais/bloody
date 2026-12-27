@@ -1,0 +1,97 @@
+/// The entry's side: a `sql.Db` whose database lives in the console process.
+namespace bloody.bridge
+
+/// Sends every `sql.Db` call to the console listening at `path`.
+///
+/// Once the connection fails, every later call fails `sql.Error.Connection`: a reply may have been
+/// lost, so the two sides can no longer agree on what happened.
+pub layer Remote(path: str): sql.Db needs { std.sys.Net, std.sys.Unix } fails { sql.Error } {
+    let fd: std.os.Fd = dial(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    let known_dialect: sql.Dialect = greet(fd)?
+    let broken: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    fn dialect() -> sql.Dialect { known_dialect }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let op = sql.BatchOp { kind, sql: s.clone(), params: std.slice.to_vec(params), stmt_id }
+        match call(fd, broken, .Run { tx, op })? {
+            .Out(one) => one
+            _ => fail sql.Error.Internal
+        }
+    }
+
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        match call(fd, broken, .RunBatch { tx, ops: std.slice.to_vec(ops) })? {
+            .Outs(many) => many
+            _ => fail sql.Error.Internal
+        }
+    }
+
+    fn exec_script(s: str) fails { sql.Error } { expect_done(call(fd, broken, .Script { text: s.clone() })?)? }
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        match call(fd, broken, .Begin { mode })? {
+            .Began { tx_id } => tx_id
+            _ => fail sql.Error.Internal
+        }
+    }
+
+    fn commit(tx_id: u64) fails { sql.Error } { expect_done(call(fd, broken, .Commit { tx_id })?)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { expect_done(call(fd, broken, .Rollback { tx_id })?)? }
+
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        let action: SavepointAction = match op { .Save => .Save, .Release => .Release, .Rollback => .Rollback }
+        expect_done(call(fd, broken, .Savepoint { tx_id, action, seq })?)?
+    }
+}
+
+priv fn dial(path: str) -> std.os.Fd needs { std.sys.Unix } fails { sql.Error } {
+    try { std.sys.Unix.connect(path)? } catch { std.sys.IoError { .. } => fail sql.Error.Connection }
+}
+
+priv fn greet(fd: std.os.Fd) -> sql.Dialect needs { std.sys.Net } fails { sql.Error } {
+    match round_trip(fd, .Hello { protocol: PROTOCOL })? {
+        .Hello { protocol, dialect } => {
+            if protocol != PROTOCOL { fail sql.Error.Connection }
+            dialect
+        }
+        .Failed(e) => fail e
+        _ => fail sql.Error.Connection
+    }
+}
+
+/// One request and its reply, with a failure reply raised as the error it carries.
+/// The lock keeps requests from tasks sharing this layer from interleaving.
+priv fn call(fd: std.os.Fd, broken: std.sync.Mutex<bool>, req: Request) -> Reply needs { std.sys.Net } fails { sql.Error } {
+    let result = broken.with({ (mut is_broken: bool) -> Result<Reply, sql.Error> =>
+        if is_broken {
+            .Err(sql.Error.Connection)
+        } else {
+            let got = try round_trip(fd, req)
+            if got is .Err(.Connection) { is_broken = true }
+            move got
+        }
+    })
+    match result? {
+        .Failed(e) => fail e
+        reply => reply
+    }
+}
+
+/// Fails `Connection` when the transport failed, and `Usage` when the request is too large to send.
+priv fn round_trip(fd: std.os.Fd, req: Request) -> Reply needs { std.sys.Net } fails { sql.Error } {
+    let frame = try {
+        send_frame(fd, req.encode())?
+        recv_frame(fd)?
+    } catch {
+        TooLarge { .. } => fail sql.Error.Usage
+        std.sys.IoError { .. } | std.Malformed { .. } => fail sql.Error.Connection
+    }
+    let .Some(bytes) = frame else { fail sql.Error.Connection }
+    try { Reply.decode(bytes)? } catch { std.Malformed { .. } => fail sql.Error.Connection }
+}
+
+priv fn expect_done(reply: Reply) fails { sql.Error } {
+    if !(reply is .Done) { fail sql.Error.Internal }
+}

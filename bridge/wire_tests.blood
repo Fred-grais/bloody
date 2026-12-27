@@ -1,0 +1,84 @@
+namespace bloody.bridge
+
+priv fn sample_vals() -> Vec<sql.Val> {
+    [
+        .Null, .Bool(true), .Bool(false),
+        .Int(std.i64.MIN), .Int(-1), .Int(std.i64.MAX),
+        .Real(-0.5), .Text(""), .Text("héllo 🩸"), .Bytes([]), .Bytes([0, 255]),
+        .Ext { dialect: .Postgres, tag: 2950, binary: true, bytes: [1, 2] },
+    ]
+}
+
+priv fn sample_requests() -> Vec<Request> {
+    let op = sql.BatchOp { kind: .Returning, sql: "SELECT ?", params: sample_vals(), stmt_id: std.u64.MAX }
+    [
+        .Hello { protocol: PROTOCOL },
+        .Run { tx: .Auto, op: op.clone() },
+        .RunBatch { tx: .In(7), ops: [op.clone(), sql.BatchOp { kind: .Exec, sql: "", params: [] }] },
+        .RunBatch { tx: .Auto, ops: [] },
+        .Script { text: "CREATE TABLE t(x)" },
+        .Begin { mode: .Deferred }, .Begin { mode: .Immediate }, .Begin { mode: .Exclusive }, .Begin { mode: .ReadOnly },
+        .Commit { tx_id: 1 },
+        .Rollback { tx_id: 2 },
+        .Savepoint { tx_id: 3, action: .Save, seq: 1 },
+        .Savepoint { tx_id: 3, action: .Release, seq: 2 },
+        .Savepoint { tx_id: 3, action: .Rollback, seq: 3 },
+    ]
+}
+
+priv fn sample_replies() -> Vec<Reply> {
+    let rows = sql.BatchOut.Rows { rows: sql.Rows { columns: ["a"], items: [sql.Record { vals: sample_vals() }, sql.Record { vals: [] }] } }
+    let out: Vec<Reply> = [
+        .Out(rows.clone()),
+        .Out(.Exec { changes: -1 }),
+        .Outs([rows.clone(), .Exec { changes: 3 }]),
+        .Began { tx_id: 9 },
+        .Done,
+    ]
+    let dialects: Vec<sql.Dialect> = [.Sqlite, .Postgres, .Mysql, .Duckdb]
+    for d in dialects { out.push(.Hello { protocol: PROTOCOL, dialect: d }) }
+    let errors: Vec<sql.Error> = [
+        .Connection, .Busy, .Timeout, .UniqueViolation, .ForeignKeyViolation, .Constraint, .Syntax { at: 12 },
+        .NotFound, .Decode, .Transaction, .MigrationMismatch { version: -4 }, .Usage, .Internal,
+    ]
+    for e in errors { out.push(.Failed(e)) }
+    out
+}
+
+test "every request survives the wire" {
+    for req in sample_requests() { assert Request.decode(req.encode())? == req }
+}
+
+test "every reply survives the wire" {
+    for reply in sample_replies() { assert Reply.decode(reply.encode())? == reply }
+}
+
+test "a message cut short or with extra bytes is refused" {
+    for req in sample_requests() {
+        let bytes = req.encode()
+        for n in 0..bytes.len() { assert (try Request.decode(bytes.view_range(0, n))) is .Err(_) }
+        bytes.push_byte(0)
+        assert (try Request.decode(bytes)) is .Err(_)
+    }
+    for reply in sample_replies() {
+        let bytes = reply.encode()
+        for n in 0..bytes.len() { assert (try Reply.decode(bytes.view_range(0, n))) is .Err(_) }
+    }
+}
+
+test "a huge count in a tiny message is refused" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(2)
+    bytes.push_byte(0)
+    bytes.push_u64_le(std.u64.MAX)
+    assert (try Request.decode(bytes)) is .Err(_)
+}
+
+test "whatever decodes from random bytes encodes back to them" (seed: u64, mut t: std.Tape) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(t.pick(9).to_u8())
+    for _ in 0..t.pick(60) { bytes.push_byte(t.pick(256).to_u8()) }
+    let req_ok = match try Request.decode(bytes) { .Ok(req) => req.encode().view_of() == bytes.view_of(), .Err(_) => true }
+    let reply_ok = match try Reply.decode(bytes) { .Ok(reply) => reply.encode().view_of() == bytes.view_of(), .Err(_) => true }
+    assert req_ok && reply_ok
+}

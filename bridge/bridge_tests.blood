@@ -1,0 +1,253 @@
+/// A real client and server over a real socket, with in-memory SQLite behind the server.
+namespace bloody.bridge
+
+@derive(sql.Row, Eq, Show)
+priv struct Item { id: i64, name: str, note: Option<str> }
+
+/// Accept one entry and serve it. Returns why it ended, or `.None` if the entry hung up cleanly.
+priv fn serve_one(listener: std.os.Fd) -> Option<str> needs { sql.Db, std.sys.Net, std.sys.Unix } {
+    try {
+        let fd = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        serve(fd)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .Some("connection failed")
+        std.Malformed { .. } => .Some("bad message")
+        e => .Some("rollback failed: $e")
+    }
+}
+
+const SCHEMA: str = "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT)"
+
+priv fn insert(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO items(name) VALUES($name)".exec()?
+}
+
+priv fn count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM items".scalar<i64>()?
+}
+
+/// What the entry does with its database. Written as project code would be: it can't tell the
+/// database is in another process.
+@derive(Copy)
+priv enum Scenario { Rows, Errors, Transactions, Batch }
+
+priv fn play(what: Scenario) needs { sql.Db, std.test.Asserts } fails { sql.Error } {
+    match what {
+        .Rows => {
+            sql.exec_script(SCHEMA)?
+            assert insert("alpha")? == 1
+            let made = sql"INSERT INTO items(name, note) VALUES(${"béta"}, ${"n"}) RETURNING id, name, note".returning_one<Item>()?
+            assert made == Item { id: 2, name: "béta", note: .Some("n") }
+            let all = sql"SELECT id, name, note FROM items ORDER BY id".query_as<Item>()?
+            assert all.len() == 2
+            assert all[0] == Item { id: 1, name: "alpha", note: .None }
+            assert sql.Db.dialect() == .Sqlite
+        }
+        .Errors => {
+            assert insert("alpha")? == 1
+            assert (try insert("alpha")) == .Err(.UniqueViolation)
+            assert (try sql"SELEKT 1".exec()) is .Err(.Syntax { .. })
+            assert (try sql"SELECT id FROM items WHERE id = 99".scalar<i64>()) == .Err(.NotFound)
+            // The connection is still good after errors.
+            assert count()? == 1
+        }
+        .Transactions => {
+            sql.tx_write(|mut tx: sql.Tx| -> i64 { tx.exec(sql"INSERT INTO items(name) VALUES('kept')")? })?
+            let undone = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+                let _ = tx.exec(sql"INSERT INTO items(name) VALUES('dropped')")?
+                fail sql.Error.Usage
+            })
+            assert undone == .Err(.Usage)
+            assert count()? == 1
+            // Project functions that need a database, nested in a transaction with a savepoint.
+            let tx_id = sql.Db.begin(.Immediate)?
+            provide { sql.InTx(tx_id) } {
+                let _ = insert("outer")?
+                let inner = try nested_failure()
+                assert inner == .Err(.Usage)
+            }
+            sql.Db.commit(tx_id)?
+            assert count()? == 2
+        }
+        .Batch => {
+            let b = sql.batch()
+            let made = b.exec(sql"INSERT INTO items(name) VALUES('one'), ('two')")
+            let seen = b.query_all<Item>(sql"SELECT id, name, note FROM items ORDER BY id")
+            let out = b.run()?
+            assert out.exec(made)? == 2
+            assert out.rows(seen)?.len() == 2
+        }
+    }
+}
+
+priv fn nested_failure() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> i64 {
+        let _ = tx.exec(sql"INSERT INTO items(name) VALUES('inner')")?
+        fail sql.Error.Usage
+    })?
+}
+
+/// Play `what` as an entry connected to a server using the database in scope.
+priv fn play_remotely(what: Scenario) needs {
+    sql.Db, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.tasks.Tasks, std.test.Asserts
+} fails { sql.Error, std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("bloody")?
+    defer std.r#test.TempDir.close(move dir)?
+    let path = dir.join("db.sock")?
+    let listener = std.sys.Unix.listen(path, 1)?
+    defer std.sys.Net.close_quiet(move listener)
+    let outcome: Result<(), sql.Error> = .Err(.Internal)
+    let ended: Option<str> = .Some("never served")
+    scope {
+        let server = fork { serve_one(listener) }
+        outcome = try { provide { Remote(path) } { play(what)? } }
+        ended = std.tasks.Task.join_ok(move server)
+    }
+    outcome?
+    assert ended == .None
+}
+
+test "rows cross in both directions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } { play_remotely(.Rows)? }
+}
+
+test "errors cross as the same error" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        sql.exec_script(SCHEMA)?
+        play_remotely(.Errors)?
+    }
+}
+
+test "transactions commit, roll back and nest" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        sql.exec_script(SCHEMA)?
+        play_remotely(.Transactions)?
+        // Seen from the console's own side of the bridge.
+        assert count()? == 2
+    }
+}
+
+test "batches cross in one message" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        sql.exec_script(SCHEMA)?
+        play_remotely(.Batch)?
+    }
+}
+
+/// Connect, send each of `frames` and read a reply to each, then hang up. Returns the last reply.
+priv fn send_raw(path: str, frames: Vec<std.bytes.Bytes>) -> Option<Reply> needs { std.sys.Net, std.sys.Unix } fails { RawFailed } {
+    try {
+        let fd = std.sys.Unix.connect(path)?
+        defer std.sys.Net.close_quiet(move fd)
+        let last: Option<Reply> = .None
+        for f in frames {
+            send_frame(fd, f)?
+            last = match recv_frame(fd)? {
+                .Some(bytes) => .Some(Reply.decode(bytes)?)
+                .None => .None
+            }
+        }
+        last
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | TooLarge { .. } => fail RawFailed {}
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv struct RawFailed {}
+
+/// [[send_raw]] to a server using the database in scope.
+priv fn talk_raw(frames: Vec<std.bytes.Bytes>) -> Option<Reply> needs {
+    sql.Db, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.tasks.Tasks
+} fails { std.sys.IoError, RawFailed } {
+    let dir = std.r#test.TempDir.with_prefix("bloody")?
+    defer std.r#test.TempDir.close(move dir)?
+    let path = dir.join("db.sock")?
+    let listener = std.sys.Unix.listen(path, 1)?
+    defer std.sys.Net.close_quiet(move listener)
+    let last: Result<Option<Reply>, RawFailed> = .Err(RawFailed {})
+    scope {
+        let server = fork { serve_one(listener) }
+        last = try send_raw(path, frames)
+        let _ = std.tasks.Task.join_ok(move server)
+    }
+    last?
+}
+
+test "a transaction left open by a crashed entry is rolled back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        sql.exec_script(SCHEMA)?
+        let op = sql.BatchOp { kind: .Exec, sql: "INSERT INTO items(name) VALUES('ghost')", params: [] }
+        let last = talk_raw([
+            Request.encode(.Begin { mode: .Immediate }),
+            Request.encode(.Run { tx: .In(1), op }),
+        ])?
+        assert last == .Some(.Out(.Exec { changes: 1 }))
+        assert count()? == 0
+        // The writer is free again.
+        assert insert("next")? == 1
+    }
+}
+
+test "a cleanup rollback that fails is reported" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.Recorder(.Sqlite) } {
+        sql.RecorderCtrl.push_rollback_err(.Busy)
+        let (a, b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move a)
+        defer std.sys.Net.close_quiet(move b)
+        send_frame(a, Request.encode(.Begin { mode: .Immediate }))?
+        std.sys.Net.shutdown_write(a)?
+        let ended: Option<sql.Error> = try { serve(b)?; .None } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => .None
+            e => .Some(e)
+        }
+        assert ended == .Some(.Busy)
+    }
+}
+
+test "a result too large for a frame fails without dropping the entry" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        let big = sql.BatchOp { kind: .Query, sql: "SELECT zeroblob(${MAX_FRAME})", params: [] }
+        let small = sql.BatchOp { kind: .Query, sql: "SELECT 1", params: [] }
+        assert talk_raw([Request.encode(.Run { tx: .Auto, op: big.clone() })])? == .Some(.Failed(.Usage))
+        let after = talk_raw([Request.encode(.Run { tx: .Auto, op: big }), Request.encode(.Run { tx: .Auto, op: small })])?
+        assert after is .Some(.Out(.Rows { .. }))
+    }
+}
+
+test "an entry can't touch a transaction it didn't begin" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        sql.exec_script(SCHEMA)?
+        let theirs = sql.Db.begin(.Immediate)?
+        assert talk_raw([Request.encode(.Commit { tx_id: theirs })])? == .Some(.Failed(.Transaction))
+        assert talk_raw([Request.encode(.Rollback { tx_id: theirs })])? == .Some(.Failed(.Transaction))
+        sql.Db.rollback(theirs)?
+    }
+}
+
+test "garbage ends the connection, not the server process" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        let junk = std.bytes.Bytes.new()
+        junk.push_str("not a request")
+        assert talk_raw([junk])? == .None
+    }
+}
+
+test "a policy layer around the server binds the entry" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory } {
+        sql.exec_script(SCHEMA)?
+        provide { sql.ReadOnly } {
+            let op = sql.BatchOp { kind: .Exec, sql: "DELETE FROM items", params: [] }
+            assert talk_raw([Request.encode(.Run { tx: .Auto, op })])? == .Some(.Failed(.Usage))
+        }
+    }
+}
+
+test "no console listening is a connection error" {
+    provide { std.sys.Host } {
+        let got = try { provide { Remote("/nonexistent/bloody.sock") } { sql.Db.begin(.Deferred)? } }
+        assert got == .Err(.Connection)
+    }
+}

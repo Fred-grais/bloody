@@ -23,5 +23,5 @@ Code compiled for each entry may depend on `sql`, never on `sql.sqlite`, `sql.pg
 
 - Entries stay fast, and one connection and transaction can span many entries.
 - Credentials stay out of the code the user runs, and the safety policy has one home.
-- We must build and maintain the forwarding layer, which is unproven (roadmap step 2).
-- If it proves impossible, or a later Blood release makes linking drivers cheap, revisit this.
+- We must maintain the forwarding layer in `bridge/`. It was unproven when this was decided; it has since been built, and a changed entry takes about 0.3 s through it.
+- If a later Blood release makes linking drivers cheap, revisit this.

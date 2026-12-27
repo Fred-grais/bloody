@@ -1,0 +1,27 @@
+/// Stands in for one compiled entry. It never mentions a driver.
+///
+///     blood run --dev bloody.examples.bridge.entry.main -- /path/to/db.sock
+namespace bloody.examples.bridge.entry
+
+@derive(sql.Row, Show)
+struct Note { id: i64, body: str }
+
+/// Ordinary project code: it needs a database and doesn't know where that is.
+fn add_note(body: str) -> Note needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO notes(body) VALUES($body) RETURNING id, body".returning_one<Note>()?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, sql.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: entry SOCKET")
+            return 2
+        }
+        provide { bloody.bridge.Remote(args[0]) } {
+            let note = add_note("change 0")?
+            std.sys.Stdio.write_out("=> $note\n")?
+        }
+        0
+    }
+}

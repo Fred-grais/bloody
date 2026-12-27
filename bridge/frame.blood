@@ -1,0 +1,46 @@
+/// Moving frames over a connected socket.
+namespace bloody.bridge
+
+/// The frame would be larger than [[MAX_FRAME]]. Nothing was sent.
+@derive(Copy, Eq, Show)
+pub struct TooLarge { pub len: u64 }
+
+pub fn send_frame(fd: std.os.Fd, payload: [u8]) needs { std.sys.Net } fails { std.sys.IoError, TooLarge } {
+    let len = payload.len()
+    if len > MAX_FRAME { fail TooLarge { len } }
+    put_frame(fd, payload)?
+}
+
+/// [[send_frame]] for a payload already known to fit.
+priv fn put_frame(fd: std.os.Fd, payload: [u8]) needs { std.sys.Net } fails { std.sys.IoError }
+requires payload.len() <= MAX_FRAME
+{
+    let head = std.bytes.Bytes.with_capacity(4)
+    head.push_u32_le(payload.len().to_u32())
+    std.sys.Net.send(fd, head)?
+    std.sys.Net.send(fd, payload)?
+}
+
+/// The next frame, or `.None` if the other side closed the connection between frames.
+/// Fails `std.Malformed` if it closed in the middle of one, or announced more than [[MAX_FRAME]].
+pub fn recv_frame(fd: std.os.Fd) -> Option<std.bytes.Bytes> needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let .Some(head) = recv_exact(fd, 4)? else { return .None }
+    let r = std.bytes.Reader.new(head)
+    let len = get_u32(mut r)?.to_u64()
+    if len > MAX_FRAME { fail std.Malformed { at: 0 } }
+    let .Some(body) = recv_exact(fd, len)? else { fail std.Malformed { at: 0 } }
+    .Some(body)
+}
+
+/// `.None` only if the connection closed before the first byte.
+priv fn recv_exact(fd: std.os.Fd, want: u64) -> Option<std.bytes.Bytes> needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let got = std.bytes.Bytes.new()
+    while got.len() < want {
+        let n = std.sys.Net.recv_upto(fd, mut got, want - got.len())?
+        if n == 0 {
+            if got.is_empty() { return .None }
+            fail std.Malformed { at: got.len() }
+        }
+    }
+    .Some(got)
+}

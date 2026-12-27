@@ -1,0 +1,27 @@
+/// Stands in for the console: owns the database and serves entries one at a time.
+///
+///     blood run bloody.examples.bridge.host.main -- /path/to/db.sock
+namespace bloody.examples.bridge.host
+
+pub fn main() -> u8 fails { std.sys.IoError, sql.Error } {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: host SOCKET")
+            return 2
+        }
+        sql.exec_script("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+        // Anyone who can connect can use the database, so only the owner may.
+        let listener = std.sys.Unix.listen_with_mode(args[0], 8, 0o600)?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Stdio.write_out("ready\n")?
+        loop {
+            let fd = std.sys.Unix.accept(listener)?
+            defer std.sys.Net.close_quiet(move fd)
+            try { bloody.bridge.serve(fd)? } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => std.sys.Stdio.eprintln("host: dropped an entry that broke the protocol")
+                e => std.sys.Stdio.eprintln("host: could not roll back an entry's transaction: $e")
+            }
+        }
+    }
+}

@@ -1,0 +1,107 @@
+/// The console's side: runs an entry's calls against whichever `sql.Db` is in scope.
+namespace bloody.bridge
+
+/// Serve one connected entry until it disconnects or breaks the protocol.
+///
+/// An entry can only use transactions it began on this connection. Any it leaves open, for example
+/// because it crashed, are rolled back before this returns; fails `sql.Error` if a rollback did,
+/// since that transaction may still hold locks. Wrap the call in layers such as
+/// `sql.ReadOnly` to apply a policy the entry can't avoid.
+pub fn serve(fd: std.os.Fd) needs { sql.Db, std.sys.Net } fails { sql.Error, std.sys.IoError, std.Malformed } {
+    let open: Vec<u64> = []
+    let ended = try serve_frames(fd, mut open)
+    let stuck: Option<sql.Error> = .None
+    // Newest first, and try them all even if one fails.
+    while open.len() > 0 {
+        let tx_id = open.pop() ?? 0
+        if (try sql.Db.rollback(tx_id)) is .Err(e) { stuck = .Some(e) }
+    }
+    if stuck is .Some(e) { fail e }
+    match ended {
+        .Ok(_) => {}
+        .Err(.Io(e)) => fail e
+        .Err(.BadFrame { at }) => fail std.Malformed { at }
+    }
+}
+
+priv enum Ended {
+    Io(std.sys.IoError),
+    BadFrame { at: u64 },
+}
+
+priv fn serve_frames(fd: std.os.Fd, mut open: Vec<u64>) needs { sql.Db, std.sys.Net } fails { Ended } {
+    loop {
+        let more = try { serve_next(fd, mut open)? } catch {
+             std.Malformed { at } => fail .BadFrame { at }
+            std.sys.IoError { path, kind } => fail .Io(std.sys.IoError { path, kind })
+        }
+        if !more { return }
+    }
+}
+
+/// Answer one request. False once the entry has disconnected.
+priv fn serve_next(fd: std.os.Fd, mut open: Vec<u64>) -> bool needs { sql.Db, std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let .Some(bytes) = recv_frame(fd)? else { return false }
+    let req = Request.decode(bytes)?
+    let reply = try { answer(req, mut open)? } catch { e => Reply.Failed(e) }
+    let bytes_out = reply.encode()
+    // A result set over the limit. Say so instead of dropping the connection.
+    if bytes_out.len() > MAX_FRAME { bytes_out = Reply.encode(.Failed(.Usage)) }
+    put_frame(fd, bytes_out)?
+    true
+}
+
+priv fn answer(req: Request, mut open: Vec<u64>) -> Reply needs { sql.Db } fails { sql.Error } {
+    match req {
+        .Hello { .. } => .Hello { protocol: PROTOCOL, dialect: sql.Db.dialect() }
+        .Run { tx, op } => {
+            check_scope(tx, open)?
+            .Out(sql.Db.run(tx, op.kind, op.sql, op.params, op.stmt_id)?)
+        }
+        .RunBatch { tx, ops } => {
+            check_scope(tx, open)?
+            .Outs(sql.Db.run_batch(tx, ops)?)
+        }
+        .Script { text } => { sql.Db.exec_script(text)?; .Done }
+        .Begin { mode } => {
+            let tx_id = sql.Db.begin(mode)?
+            open.push(tx_id)
+            .Began { tx_id }
+        }
+        // Forget the transaction only once it has really ended: after a failed commit the entry
+        // still has to roll it back.
+        .Commit { tx_id } => {
+            check_open(tx_id, open)?
+            sql.Db.commit(tx_id)?
+            forget(tx_id, mut open)
+            .Done
+        }
+        .Rollback { tx_id } => {
+            check_open(tx_id, open)?
+            sql.Db.rollback(tx_id)?
+            forget(tx_id, mut open)
+            .Done
+        }
+        .Savepoint { tx_id, action, seq } => {
+            check_open(tx_id, open)?
+            let op: sql.SavepointOp = match action { .Save => .Save, .Release => .Release, .Rollback => .Rollback }
+            sql.Db.run_savepoint(tx_id, op, seq)?
+            .Done
+        }
+    }
+}
+
+priv fn check_scope(tx: sql.TxScope, open: Vec<u64>) fails { sql.Error } {
+    match tx {
+        .Auto => {}
+        .In(id) => check_open(id, open)?
+    }
+}
+
+priv fn check_open(tx_id: u64, open: Vec<u64>) fails { sql.Error } {
+    if !open.contains(tx_id) { fail sql.Error.Transaction }
+}
+
+priv fn forget(tx_id: u64, mut open: Vec<u64>) {
+    open.retain({ id => id != tx_id })
+}
