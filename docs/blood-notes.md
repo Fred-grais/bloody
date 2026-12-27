@@ -10,12 +10,14 @@ Surprises met in this project that the official guide doesn't make obvious. Chec
 - **`std.hot.box_take` traps on a type mismatch.** `try_box_take` returns `.None` instead.
 - **A `linear` struct can't be captured by `fork`**, even read-only. Keep the pieces a task needs in separate locals.
 - **A layer's `let` can't share a name with one of its operations.** The error is `duplicate member`.
-- **Only a function named `main`, or a `test`, may provide `std.sys.Host`**, whatever `blood build ENTRY` is given.
+- **Only a function named `main`, a `test` or an `@export` function may provide `std.sys.Host`**, whatever `blood build ENTRY` is given.
 - **A checkout can't contain symbolic links** to manifests. Copy instead.
-- **`catch { e => ... }` can only print `e` when one error type is possible.** With several, name each.
+- **`catch { e => ... }` can only print `e` when one error type is possible.** With several, give the others their own arms first: structs match with `Name { .. }`, enums need a variant.
 - **A layer's `let` can't call a failing service operation directly** (`unsupported construct: layer_step`). Calling a function that does the same works.
 - **A `bundle` can only list layers without arguments.**
 - **Two builds of the same source cancel each other**: the older one stops with `source was superseded by a newer owner`. Build once and share the binary.
+- **`--emit dylib` leaves out the package's `c_sources`**, so loading it fails with an undefined symbol.
+- **An exported function needs its symbol in the manifest** (`ffi: Ffi { symbols: [...] }`), and can't fail.
 
 ## Upgrading the toolchain
 

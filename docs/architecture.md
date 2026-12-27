@@ -1,6 +1,6 @@
 # Architecture
 
-The prompt with its environments (`console/`) and the database bridge (`bridge/`) are built but not yet joined; the rest is not built. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
+The prompt with its environments and variables (`console/`) and the database bridge (`bridge/`) are built but not yet joined; the rest is not built. "Measured" facts come from experiments on Blood 0.0.25, Linux arm64, 10 cores, on 2026-12-27. Everything else is a proposal.
 
 ## The problem
 
@@ -22,7 +22,7 @@ Blood is compiled ahead of time and has no `eval`. A console therefore has to co
 Two consequences:
 
 1. Entries are fast enough to compile one by one, even with a project's services in them. SQLite is the slowest we know of.
-2. State can outlive an entry, but a trap kills the process that holds it.
+2. State can outlive an entry, but a trap kills the process it runs in, so that must not be the only copy.
 
 ## The prompt
 
@@ -68,19 +68,22 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "")']
 - Never write a secret in it. The text ends up in the generated source.
 - A layer whose own `let` calls a failing service operation directly, such as `let t = std.sys.Fs.read_text(path)?`, doesn't compile in Blood 0.0.25 (`layer_step`). Move the call into a function.
 
-## Proposed shape
+## Variables
+
+| File | Role |
+|---|---|
+| `console/variables.blood` | Parses `let`, tracks each variable's name, type and handle, and adds our exported symbol to the copied manifest |
+| `console/keeper.blood` | The keeper's source, and the console's side of the conversation |
 
 ```text
- console                     worker                      entry image
- terminal, history     <-->  loads images, holds   <--   one per entry, built by
- compiles entries            the session's variables     `blood build --emit dylib`
- owns the DB connection
- enforces the safety policy
+ console  -- path of a compiled line -->  keeper  -- fork -->  child runs the line
+          <-- handle, failure or signal --                      and becomes the keeper if it succeeds
 ```
 
-- **Console.** Long-lived. Reads input, wraps it in a generated source file, calls `blood`, shows diagnostics. It is the only process with credentials and a driver.
-- **Worker.** Loads each entry image with `dlopen` and keeps variables in `std.hot` handles. If an entry traps, the worker dies and variables are lost, but the console and its connection survive.
-- **Entry image.** Contains the user's code and a small layer implementing `sql.Db` that forwards calls to the console. `sql.Db` is an ordinary Blood service, so project functions declared `needs { sql.Db }` run unchanged.
+- `let x = ...` and any line that names a variable are compiled as a `dylib` and run in the keeper (ADR 0003). The rest run as programs of their own. `Draft.is_kept` decides.
+- The generated code takes each variable out of its `std.hot` box, runs the line, and puts it back only if the line succeeded.
+- A variable must be `std.Storable`. A value borrowed from another variable is cloned.
+- The keeper starts with the first variable and exits when the console's end of the socket closes, even if the console is killed. The socket's folder in `/tmp` is private and is removed as soon as they have connected.
 
 ## The database bridge
 
@@ -100,16 +103,9 @@ Behaviour to rely on:
 
 Limits so far: `serve` handles one connection and blocks while a query runs, so killing an entry doesn't cancel its query. Services specific to a driver, such as `sql.sqlite.Sqlite` or `sql.pg.Pg`, don't cross the bridge.
 
-## Session variables
+## Unproven
 
-`let x = ...` must be visible to later entries, so the generated code has to store each variable and re-declare it with its type. A variable must be `std.Storable`: views, closures and slices can't be kept, and the console should say so clearly.
-
-Changing the type of stored state makes `std.hot` trap. Compare the `--state-type` ABI sidecar file before loading, or give each variable its own handle so that adding one doesn't change the others.
-
-## Unproven, in order of risk
-
-1. Finding the type of `x` in `let x = expr` so it can be re-declared.
-2. Running entries through the bridge from an environment, so that a production database is never opened by the entry itself.
+Running entries through the bridge from an environment, so that a production database is never opened by the entry itself.
 
 ## Production
 

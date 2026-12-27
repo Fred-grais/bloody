@@ -35,6 +35,8 @@ totl(pen(), 1)
 total(pen(), reserve(1))
 total(pen(), reserve(1) + reserve(2)) + 1
 order(3) + 25
+order(0)? + 1
+checkout(7)? + 1
 total(pen(), 1
 total(pen(), std.u64.MAX)
 welcome("ada")

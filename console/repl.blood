@@ -5,20 +5,22 @@ namespace bloody.console
 const MAX_DRAFTS: u64 = 16
 
 const HELP: str = """
-Type any Blood expression. Public functions of the project are in reach, with or without the
+Type any Blood expression, or `let x = ...` to keep its value. Public functions of the project are in reach, with or without the
 package name: total(1, 2) or shop.total(1, 2). Edits to the project apply to the next line.
 Services come from console.toml and start afresh for each line that needs them.
+A line that fails or crashes leaves variables as they were.
+  vars   list your variables
   help   show this
   exit   leave (so does Ctrl-D)
 """
 
-/// An open console on one project.
 /// Only valid for these services, and until the project changes.
 priv struct Learned {
     services: Vec<str> = [],
     failures: Vec<str> = [],
 }
 
+/// An open console on one project.
 priv struct Session {
     project: Project,
     /// The environment asked for on the command line.
@@ -30,11 +32,14 @@ priv struct Session {
     binary: str,
     /// How the services can fail to start, learned from earlier lines.
     learned: Learned,
+    variables: Vec<Variable>,
+    /// How many lines ran in the keeper. Each needs its own file: a loaded image can't be replaced.
+    images: u64,
 }
 
 /// Run a console on `project` until the input ends. `cache` is a folder only the user can read.
 pub fn run(project: Project, environment: Option<str>, cache: str) needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio
+    std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix
 } fails { EnvironmentError, TooManyConsoles, std.sys.IoError, std.Malformed, std.io.TooLong } {
     let started = load_environment(project.dir, environment)?
     let Slot { dir: slot, lock } = claim_slot(project, cache)?
@@ -43,10 +48,12 @@ pub fn run(project: Project, environment: Option<str>, cache: str) needs {
     let s = Session {
         project: project.clone(),
         wanted: environment.clone(),
-        mirror: Mirror.new(project.root, copy),
+        mirror: Mirror.new(project.root, copy, std.path.join(project.member, "package.blood")),
         package_dir: std.path.join(copy, project.member),
         binary: std.path.join(slot, "entry"),
         learned: Learned {},
+        variables: [],
+        images: 0,
     }
     let interactive = std.sys.Stdio.is_tty(0)
     let prompt = match started.name { .Some(name) => "${project.name} ($name)> ", .None => "${project.name}> " }
@@ -55,9 +62,11 @@ pub fn run(project: Project, environment: Option<str>, cache: str) needs {
         if !started.services.is_empty() {
             // The first compile of large packages takes seconds; later ones reuse it.
             std.sys.Stdio.write_out("Preparing services...\n")?
-            let _ = build_line(mut s, "()", true)?
+            let _ = build_line(mut s, Draft { code: "()", wired: true })?
         }
     }
+    let keeper: Option<std.os.Fd> = .None
+    defer close_keeper(move keeper)
     let input = std.io.StdinLineReader.new(std.io.Options {})
     loop {
         if interactive { std.sys.Stdio.write_out(prompt)? }
@@ -69,7 +78,8 @@ pub fn run(project: Project, environment: Option<str>, cache: str) needs {
             "" => {}
             "exit" | "quit" => return
             "help" => std.sys.Stdio.write_out("$HELP\n")?
-            code => evaluate(mut s, code)?
+            "vars" => list_variables(s)?
+            code => evaluate(mut s, mut keeper, code)?
         }
     }
 }
@@ -94,42 +104,103 @@ priv fn claim_slot(project: Project, cache: str) -> Slot needs { std.sys.Fs } fa
     fail TooManyConsoles {}
 }
 
-priv fn evaluate(mut s: Session, code: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    if code.starts_with("let ") {
-        std.sys.Stdio.eprintln("error: the console can't keep variables yet. Use a block: { let x = 1u64; x + 1 }")
-        return
+priv fn close_keeper(move keeper: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move keeper {
+        .Some(fd) => std.sys.Net.close_quiet(move fd)
+        .None => {}
     }
-    if build_line(mut s, code, false)? { launch(s)? }
 }
 
-/// Compile `code`, or say why it can't be. Runs nothing. `wired` includes the services even if the
-/// code doesn't use them.
-priv fn build_line(mut s: Session, code: str, wired: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn list_variables(s: Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if s.variables.is_empty() { std.sys.Stdio.write_out("No variables yet. Make one with: let x = ...\n")? }
+    for v in s.variables { std.sys.Stdio.write_out("${v.name}: ${v.ty}\n")? }
+}
+
+priv fn evaluate(mut s: Session, mut keeper: Option<std.os.Fd>, line: str) needs {
+    std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix
+} fails { std.sys.IoError, std.Malformed } {
+    let draft = Draft { code: line.clone() }
+    if line.starts_with("let ") {
+        let .Some((binding, code)) = parse_let(line) else {
+            return std.sys.Stdio.eprintln("error: only `let NAME = ...` and `let NAME: TYPE = ...` can be kept")
+        }
+        draft = Draft { code, binding: .Some(binding) }
+    }
+    draft.variables = mentioned(s.variables, draft.code)
+    let .Some(built) = build_line(mut s, draft)? else { return }
+    if built.is_kept() { launch_kept(mut s, mut keeper, built)? } else { launch(s)? }
+}
+
+/// Run the compiled line in the keeper, starting one if there is none.
+priv fn launch_kept(mut s: Session, mut keeper: Option<std.os.Fd>, line: Draft) needs {
+    std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix
+} fails { std.sys.IoError, std.Malformed } {
+    if keeper is .None {
+        let pin = manifest_value(std.sys.Fs.read_text(std.path.join(s.project.dir, "package.blood"))?, "toolchain")
+        let started = try { start_keeper(std.path.join(std.path.parent(s.binary) ?? "", "keeper"), s.project.dir, pin)? } catch {
+            KeeperError { .. } => return
+            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        }
+        let none = move keeper
+        keeper = .Some(move started)
+        close_keeper(move none)
+    }
+    let .Some(fd) = keeper else { return }
+    let image = s.image_path()
+    let outcome = try run_kept(fd, image)
+    // Loaded by now, or never will be.
+    std.sys.Fs.remove(image)?
+    s.images += 1
+    match outcome {
+        .Ok(.Kept { handle }) => {
+            if line.binding is .Some(b) && b.ty is .Some(ty) {
+                s.variables = with_variable(s.variables, Variable { name: b.name.clone(), ty: ty.clone(), handle })
+            }
+        }
+        .Ok(.Failed) => {}
+        .Ok(.Killed { signal }) => std.sys.Stdio.eprintln("error: the line was killed by signal $signal")
+        .Err(_) => {
+            std.sys.Stdio.eprintln("error: the process holding your variables is gone, so they are lost")
+            s.variables = []
+            let gone = move keeper
+            keeper = .None
+            close_keeper(move gone)
+        }
+    }
+}
+
+priv fn Session.image_path(s: Session) -> str { "${s.binary}-${s.images}.so" }
+
+/// Compile `line`, revising it as needed, or say why it can't be. Returns what was compiled. Runs
+/// nothing.
+priv fn build_line(mut s: Session, line: Draft) -> Option<Draft> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let environment = try { load_environment(s.project.dir, s.wanted)? } catch {
         e => {
             std.sys.Stdio.eprintln("error: ${e.explain()}")
-            return false
+            return .None
         }
     }
     if s.mirror.sync()? > 0 || s.learned.services != environment.services {
         s.learned = Learned { services: environment.services.clone() }
     }
-    let draft = Draft { code: code.clone(), services: environment.services, wired, start_failures: s.learned.failures.clone() }
+    let draft = line.clone()
+    draft.services = environment.services
+    draft.start_failures = s.learned.failures.clone()
     // What the compiler said before we guessed a type. If the guess doesn't help, that is the
     // message that makes sense to the user.
     let unguessed: Option<str> = .None
     for _ in 0..MAX_DRAFTS {
         match compile(s, draft)? {
-            .Built => return true
+            .Built => return .Some(draft)
             .Broken(why) => {
                 std.sys.Stdio.eprintln("error: $why")
-                return false
+                return .None
             }
             .Refused(diagnostics) => {
                 let .Some(next) = draft.revise(diagnostics, s.project.name) else {
                     let said = unguessed ?? diagnostics[0].clone()
                     std.sys.Stdio.eprintln(explain(said, draft))
-                    return false
+                    return .None
                 }
                 if next.guess != draft.guess { unguessed = .Some(diagnostics[0].clone()) }
                 draft = next
@@ -138,7 +209,7 @@ priv fn build_line(mut s: Session, code: str, wired: bool) -> bool needs { std.s
         }
     }
     std.sys.Stdio.eprintln("error: gave up after $MAX_DRAFTS tries at compiling this line")
-    false
+    .None
 }
 
 priv enum Compiled {
@@ -154,7 +225,12 @@ priv fn compile(s: Session, draft: Draft) -> Compiled needs { std.sys.Fs, std.sy
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text(std.path.join(dir, "entry.blood"), draft.source())?
     let cmd = std.sys.command("blood")
-    for a in ["--json", "build", "--dev", "bloody_entry.main", "-o", s.binary.clone()] { std.sys.arg(mut cmd, a) }
+    let args: Vec<str> = if draft.is_kept() {
+        ["--json", "build", "--dev", "--emit", "dylib", "bloody_entry.line", "-o", s.image_path()]
+    } else {
+        ["--json", "build", "--dev", "bloody_entry.main", "-o", s.binary.clone()]
+    }
+    for a in args { std.sys.arg(mut cmd, a) }
     cmd.cwd = s.package_dir.clone()
     let out = try { std.sys.Process.run_status(cmd)? } catch {
         std.sys.IoError { .. } => return .Broken("couldn't run `blood`. Is it on your PATH?")

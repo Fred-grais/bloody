@@ -100,6 +100,12 @@ test "an error points at the input" {
     assert explain(text, Draft { code: "total(1, \"x\")" }) == "error: expected `u64`, found `str`\n  total(1, \"x\")\n          ^"
 }
 
+test "the generated file isn't mentioned, in a workspace either" {
+    for file in ["bloody_entry/entry.blood", "apps/shop/bloody_entry/entry.blood"] {
+        assert explain("[load] rejected unbound_name: x ($file) at $file:7:1", Draft { code: "x" }) == "error: x is not defined\n  x\n  ^"
+    }
+}
+
 test "an error in the project itself is shown whole" {
     let text = "[check] rejected type_mismatch: expected `u64` (shop.total) at main.blood:3:1 (expr 5)\n --> main.blood:3:1"
     assert explain(text, Draft { code: "1" }) == text
@@ -134,7 +140,7 @@ test "the mirror follows edits and deletions, and copies only what the compiler 
         std.sys.write_text("/p/dev.db", "customers")?
         std.sys.Fs.make_dir_all("/copy")?
         std.sys.write_text("/copy/dev.db", "left by an older version")?
-        let m = Mirror.new("/p", "/copy")
+        let m = Mirror.new("/p", "/copy", "package.blood")
         assert m.sync()? == 3
         assert m.sync()? == 0
         assert std.sys.Fs.read_text("/copy/sub/b.blood")? == "two"

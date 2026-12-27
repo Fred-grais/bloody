@@ -1,0 +1,37 @@
+=> 500
+=> 501
+=> [Item { name: pen, cents: 250 }]
+=> ()
+=> [Item { name: pen, cents: 250 }, Item { name: cap, cents: 500 }]
+=> ()
+=> Item { name: pen, cents: 9 }
+=> ()
+=> 10
+blood trap: integer_overflow in shop:shop.total at main.blood:24
+=> 2
+failed: OutOfStock { wanted: 9 }
+failed: std.NotFound
+failed: Refused.Blocked { reason: unpaid bill }
+failed: shop.OutOfStock
+failed: std.NotFound
+=> 502
+=> 2
+=> 501
+=> 501
+=> 2
+failed: OutOfStock { wanted: 9 }
+error: bad is not defined
+=> (shop.Receipt, which has no Show)
+=> 250
+=> not sent to ada: Welcome!
+=> 25
+error: this `[]` has no element type here — annotate it, or give it a Vec, Set or Map slot
+error: only `let NAME = ...` and `let NAME: TYPE = ...` can be kept
+=> 507
+items: Vec<shop.Item>
+first: shop.Item
+c: u64
+n: u64
+left: u64
+r: shop.Receipt
+mail: str

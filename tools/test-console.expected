@@ -20,7 +20,9 @@ error: totl is not bound; did you mean shop.total?
 => 500
 => 751
 => 25
+blood failure: std.NotFound
+blood failure: shop.Refused
 error: unclosed delimiter (missing `)`)
-blood trap: integer_overflow in shop:shop.total at main.blood:21
+blood trap: integer_overflow in shop:shop.total at main.blood:24
 => not sent to ada: Welcome!
-error: the console can't keep variables yet. Use a block: { let x = 1u64; x + 1 }
+=> 1

@@ -2,7 +2,7 @@
 
 A generic interactive console for Blood projects, in the spirit of `rails console`: type Blood code and have it run with your whole application in reach, in development and in production. The database is one service among others; don't let it shape everything.
 
-Status: `bloody console` evaluates one line at a time (`console/`). It provides the services a project lists in `console.toml`, but keeps no variables yet. `bridge/` lets compiled entries use a database held by another process, but isn't connected to the console. Pick work from `docs/roadmap.md`.
+Status: `bloody console` evaluates one line at a time (`console/`). It provides the services a project lists in `console.toml` and keeps variables between lines. `bridge/` lets compiled entries use a database held by another process, but isn't connected to the console. Pick work from `docs/roadmap.md`.
 
 "Blood" here is Anomaly's language ([anomalyco/blood](https://github.com/anomalyco/blood), blood-lang.org). `jkindrix/blood` is an unrelated language with the same name; ignore its docs and syntax.
 
@@ -23,6 +23,7 @@ Blood is newer than most training data and breaks compatibility between releases
 | Inner loop | `blood test` |
 | Try the console on the sample project | `blood run -- console examples/shop` |
 | Test a whole console session | `sh tools/test-console.sh` |
+| Test a session that uses variables | `sh tools/test-variables.sh` |
 | Test a session that uses a database | `sh tools/test-services.sh` |
 | Time a changed entry; run after touching `bridge/` | `sh tools/time-entry.sh` |
 | Finish gate, required before calling work done | `sh tools/check.sh` |

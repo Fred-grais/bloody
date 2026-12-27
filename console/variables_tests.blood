@@ -1,0 +1,46 @@
+namespace bloody.console
+
+test "a let is split into its name, type and code" {
+    assert parse_let("let x = f(a == b)") == .Some((Binding { name: "x" }, "f(a == b)"))
+    assert parse_let("let xs: Vec<u64> = []") == .Some((Binding { name: "xs", ty: .Some("Vec<u64>") }, "[]"))
+    for bad in ["let (a, b) = f()", "let .Some(x) = f() else { return }", "let x", "let x =", "let 1x = 2", "let _ = f()", "let x == 1"] {
+        assert parse_let(bad) == .None
+    }
+}
+
+priv fn variable(name: str, handle: u64) -> Variable { Variable { name: name.clone(), ty: "u64", handle } }
+
+test "only variables the code names are fetched" {
+    let all = [variable("x", 1), variable("item", 2)].to_vec()
+    assert mentioned(all, "x + 1") == [variable("x", 1)].to_vec()
+    assert mentioned(all, "order.item + items + max").is_empty()
+    assert mentioned(all, "\"$${item}\"").len() == 1
+}
+
+test "a new variable replaces the old one of that name" {
+    let all = [variable("x", 1), variable("y", 2)].to_vec()
+    assert with_variable(all, variable("x", 3)) == [variable("y", 2), variable("x", 3)].to_vec()
+}
+
+test "the manifest copy exports the line, whatever ffi it already has" {
+    let mark = "\"bloody_line\""
+    assert declare_line_symbol("// ffi: no\nPackage { name: \"ffi: x\" }") == "// ffi: no\nPackage { ffi: Ffi { symbols: [$mark] }\n name: \"ffi: x\" }"
+    assert declare_line_symbol("Package { ffi: Ffi { symbols: [\"a\"] } }") == "Package { ffi: Ffi { symbols: [$mark, \"a\"] } }"
+    assert declare_line_symbol("Package { ffi: Ffi { linux: Link {} } }") == "Package { ffi: Ffi { symbols: [$mark],  linux: Link {} } }"
+}
+
+test "a new variable's type is learned from the compiler" {
+    let d = Draft { code: "s.f()", binding: .Some(Binding { name: "x" }) }
+    let told = "[check] rejected type_mismatch: expected `bloody_entry.Unknown`, found `std.Map<str, s.Item>` (bloody_entry.line) at bloody_entry/entry.blood:7:1 (expr 5)"
+    assert d.revise([told].to_vec(), "s") == .Some(Draft { code: "s.f()", binding: .Some(Binding { name: "x", ty: .Some("std.Map<str, s.Item>") }) })
+    // The type was given, so a mismatch is the user's.
+    let typed = Draft { code: "s.f()", binding: .Some(Binding { name: "x", ty: .Some("u64") }) }
+    assert typed.revise(["[check] rejected type_mismatch: expected `u64`, found `str`"].to_vec(), "s") == .None
+}
+
+test "input stays on its line when variables are used" {
+    let d = Draft { code: "MARK", variables: [variable("x", 9)].to_vec(), failures: ["A", "B"], binding: .Some(Binding { name: "y", ty: .Some("u64") }) }
+    let lines = d.source().lines()
+    assert lines[FIRST_LINE - 1] == "MARK"
+    assert lines[VARIABLES_LINE - 1].contains("try_box_take<u64>(9)")
+}

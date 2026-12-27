@@ -10,6 +10,12 @@ shop (development)> reserve(9)
 failed: OutOfStock { wanted: 9 }
 shop (development)> welcome("ada")
 => not sent to ada: Welcome!
+shop (development)> let item = pen()
+=> Item { name: pen, cents: 250 }
+shop (development)> item.cents = 300
+=> ()
+shop (development)> total(item, 2)
+=> 600
 ```
 
 Functions that need services, such as a mailer or a database, get them from a `console.toml` next to `package.blood`:
@@ -24,7 +30,7 @@ services = ['shop.Mailer.From(std.sys.Env.var("MAIL_FROM") ?? "shop@example.com"
 
 `bloody console --env production` picks the second list. Each service is written as it would be inside `provide { ... }`.
 
-**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It can't keep variables between lines yet, and has none of the protections a production database needs; see the [roadmap](docs/roadmap.md).
+**Status:** early. You can call any public function of a project and see the result, and edits apply to the next line. It has none of the protections a production database needs yet, and takes one line at a time; see the [roadmap](docs/roadmap.md).
 
 ## Set up
 

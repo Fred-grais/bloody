@@ -10,6 +10,12 @@ pub const ENTRY_DIR: str = "bloody_entry"
 /// The line of the generated file that provides the environment's services.
 const SERVICES_LINE: u64 = 4
 
+/// The line of the generated file that fetches variables.
+const VARIABLES_LINE: u64 = 5
+
+/// Stands for the type of a new variable until the compiler has told us what it is.
+const UNKNOWN: str = "Unknown"
+
 /// The line of the generated file that holds the first line of input.
 const FIRST_LINE: u64 = 7
 
@@ -32,8 +38,20 @@ pub struct Draft {
     pub failures: Vec<str> = [],
     /// False once we know the only failure can't be printed.
     pub show_failure: bool = true,
+    /// The code can fail with several types, not all of them known yet.
+    pub several: bool = false,
+    /// Those of the failures that are enums.
+    pub enums: Vec<str> = [],
+    /// More than one type is left after naming those we can, so the rest can't be printed.
+    pub vague: bool = false,
     /// The value's type, once we know it can't be printed.
     pub unprintable: Option<str> = .None,
+    /// The variable to make from the value.
+    pub binding: Option<Binding> = .None,
+    /// Clone the value, because it belongs to another variable.
+    pub copies: bool = false,
+    /// The variables the code uses.
+    pub variables: Vec<Variable> = [],
 }
 
 /// Every error type the program can fail with.
@@ -47,23 +65,81 @@ priv fn Draft.all_failures(d: Draft) -> Vec<str> {
     out
 }
 
-pub fn Draft.source(d: Draft) -> str {
-    let failures = d.all_failures()
+/// Whether the line runs in the keeper, because it makes or uses variables.
+pub fn Draft.is_kept(d: Draft) -> bool { d.binding is .Some(_) || !d.variables.is_empty() }
+
+/// The layer that provides the operating system's services.
+priv fn Draft.host(d: Draft) -> str {
     // Without the services, offer only what printing needs. Any other service might be one the
     // environment replaces, so using it has to be refused rather than get the host's.
-    let host = if d.wired || d.services.is_empty() { "std.sys.Host" } else { "std.sys.SystemStdio" }
+    if d.wired || d.services.is_empty() { "std.sys.Host" } else { "std.sys.SystemStdio" }
+}
+
+/// What opens the block that provides the services. It is nested in the host's `provide` so that a
+/// service's settings can read the environment, and in `try` so that a service failing to start is
+/// reported like any other failure.
+priv fn Draft.wires(d: Draft) -> str {
+    if d.services.is_empty() || !d.wired { "{" } else { "provide { ${std.text.join(d.services, ", ")} } {" }
+}
+
+/// What follows the closing parenthesis of the input: finishing the value, then printing it.
+priv fn Draft.after_input(d: Draft) -> str {
+    let mark = if d.propagate { "?" } else { "" }
+    let copy = if d.copies { ".clone()" } else { "" }
+    let shown = match d.unprintable { .Some(t) => "($t, which has no Show)", .None => "$$bloody_v" }
+    "$mark$copy\nlet _ = try std.sys.Stdio.write_out(\"=> $shown\\n\")"
+}
+
+pub fn Draft.source(d: Draft) -> str {
+    if d.is_kept() { return d.kept_source() }
+    let failures = d.all_failures()
     // `catch` can only print an error when there is a single type of it.
-    let catches = failures.len() == 1 && d.show_failure
+    let catches = failures.len() == 1 && d.show_failure && !d.several
     let fails = if failures.is_empty() || catches { "" } else { " fails { ${std.text.join(failures, ", ")} }" }
     let opens = if catches { "try {" } else { "" }
-    // Nested in the host's `provide` so that a service's settings can read the environment, and in
-    // `try` so that a service failing to start is reported like any other failure.
-    let wires = if d.services.is_empty() || !d.wired { "{" } else { "provide { ${std.text.join(d.services, ", ")} } {" }
     let closes = if catches { "} catch { e => std.sys.Stdio.eprintln(\"failed: $$e\") }" } else { "" }
-    let mark = if d.propagate { "?" } else { "" }
-    let target = match d.guess { .Some(t) => "v: $t", .None => if d.unprintable is .Some(_) { "_" } else { "v" } }
-    let shown = match d.unprintable { .Some(t) => "($t, which has no Show)", .None => "$$v" }
-    "namespace bloody_entry\n\npub fn main()$fails { provide { $host } {\n$opens $wires\nlet $target =\n(\n${d.code}\n)$mark\nlet _ = try std.sys.Stdio.write_out(\"=> $shown\\n\")\n} $closes\n} }\n"
+    let target = match d.guess { .Some(t) => "bloody_v: $t", .None => if d.unprintable is .Some(_) { "_" } else { "bloody_v" } }
+    "namespace bloody_entry\n\npub fn main()$fails { provide { ${d.host()} } {\n$opens ${d.wires()}\nlet $target =\n(\n${d.code}\n)${d.after_input()}\n} $closes\n} }\n"
+}
+
+/// The arms that report a failure. An exported function can't fail, so they have to cover them all.
+///
+/// Blood prints a caught error only when one type is left, so structs are named one by one and an
+/// enum goes last. Leaving out the last arm makes the compiler name a type we haven't covered.
+priv fn Draft.failure_arms(d: Draft) -> str {
+    let failures = d.all_failures()
+    let rest = "e => std.sys.Stdio.eprintln(\"failed: $$e\")\n"
+    if d.vague || !d.show_failure { rest = "_ => std.sys.Stdio.eprintln(\"failed: ${std.text.join(failures, " or ")}\")\n" }
+    if !d.several && failures.len() == 1 { return rest }
+    let out = ""
+    for name in failures {
+        if !d.enums.contains(name) { out = "$out$name { .. } => std.sys.Stdio.eprintln(\"failed: $name\")\n" }
+    }
+    if d.enums.is_empty() { out } else { "$out$rest" }
+}
+
+/// The program for a line that runs in the keeper. It returns 1 if the line failed, or else the
+/// handle of the variable it made, or 0.
+priv fn Draft.kept_source(d: Draft) -> str {
+    let failures = d.all_failures()
+    let opens = if failures.is_empty() { "" } else { "try {" }
+    let closes = if failures.is_empty() { "" } else { "} catch {\n${d.failure_arms()}}" }
+    let takes = ""
+    let puts = ""
+    for v in d.variables {
+        takes = "${takes}let .Some(${v.name}) = std.hot.try_box_take<${v.ty}>(${v.handle}) else { std.sys.Stdio.eprintln(\"error: `${v.name}` was made before its type changed. Set it again\"); return 1 }; "
+        puts = "${puts}std.hot.box_put<${v.ty}>(${v.handle}, move ${v.name}); "
+    }
+    let target = match d.binding {
+        // The mismatch makes the compiler tell us the type.
+        .Some(b) => "bloody_v: ${b.ty ?? UNKNOWN}"
+        .None => match d.guess { .Some(t) => "bloody_v: $t", .None => "bloody_v" }
+    }
+    let ending = match d.binding {
+        .Some(b) => "bloody_kept = std.hot.box_new<${b.ty ?? UNKNOWN}>(move bloody_v)"
+        .None => "bloody_kept = 0"
+    }
+    "namespace bloody_entry\npriv struct $UNKNOWN {} @export(\"${LINE_SYMBOL}\")\npub fn line() -> u64 { let bloody_kept: u64 = 1; provide { ${d.host()} } {\n$opens ${d.wires()}\n${takes}let $target =\n(\n${d.code}\n)${d.after_input()}\n$ending\n$puts\n} $closes\n}\nbloody_kept }\n"
 }
 
 /// A draft that answers the first of `diagnostics`, or `.None` if only the user can fix it.
@@ -80,6 +156,9 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
         "unbound_name" => {
             let .Some(full) = suggested_name(said, package) else { return .None }
             next.code = qualify(d.code, full.name, full.path)
+            if d.binding is .Some(b) && b.ty is .Some(t) {
+                next.binding = .Some(Binding { name: b.name.clone(), ty: .Some(qualify(t, full.name, full.path)) })
+            }
         }
         "unhandled_failure" => {
             let raised = after(said, " raises ")
@@ -108,6 +187,30 @@ pub fn Draft.revise(d: Draft, diagnostics: Vec<str>, package: str) -> Option<Dra
         }
         "service_wiring" => {
             if !d.services.is_empty() { next.wired = true }
+        }
+        "non_exhaustive_match" => {
+            let .Some(rest) = after(said, "this `catch` does not cover every case of `") else { return .None }
+            let .Some(name) = before(rest, "`") else { return .None }
+            if !d.is_kept() || d.failures.contains(name) { return .None }
+            next.failures.push(name)
+        }
+        "unsupported_pattern" => {
+            let .Some(name) = before(after(said, "unsupported_pattern: `") ?? "", "` is an enum") else { return .None }
+            if !d.all_failures().contains(name) || d.enums.contains(name) { return .None }
+            next.enums.push(name)
+        }
+        "type_mismatch" => {
+            if said.contains("a catch-all arm that covers several error types") && entry_line(said) > FIRST_LINE {
+                if d.several { next.vague = true }
+                next.several = true
+                return if next == d { .None } else { .Some(next) }
+            }
+            let .Some(rest) = after(said, "expected `bloody_entry.$UNKNOWN`, found `") else { return .None }
+            let .Some(b) = d.binding else { return .None }
+            if b.ty is .None { next.binding = .Some(Binding { name: b.name.clone(), ty: before(rest, "`") }) }
+        }
+        "view_escapes" => {
+            if d.binding is .Some(_) { next.copies = true }
         }
         "untyped_literal" => {
             if d.guess is .None { next.guess = .Some(guess_type(d.code)) }
@@ -295,15 +398,29 @@ pub fn explain(said: str, d: Draft) -> str {
             return "error: nothing provides `$service`. List a layer for it under `services` in $ENVIRONMENT_FILE"
         }
     }
+    if d.binding is .Some(b) && said.contains("bloody_entry.$UNKNOWN") {
+        return "error: can't tell the type of `${b.name}`. Write it out: let ${b.name}: TYPE = ..."
+    }
     let first = before(said, "\n") ?? said.clone()
     if !first.contains("$ENTRY_DIR/entry.blood:") { return said.clone() }
     let message = before(first, " (bloody_entry") ?? first.clone()
-    message = before(message, " ($ENTRY_DIR/entry.blood)") ?? message
+    // In a workspace, the file's name starts with the package's folder.
+    if before(message, "$ENTRY_DIR/entry.blood)") is .Some(head) {
+        let parts = head.split(" (")
+        if parts.len() > 1 { message = head[0..head.len() - parts[parts.len() - 1].len() - 2].clone() }
+    }
     message = after(message, "rejected ") ?? message
     message = after(message, ": ") ?? message
+    if diagnostic_code(said) == "unbound_name" && !message.contains(" ") { message = "$message is not defined" }
     // The compiler names the generated line it ran into.
     message = message.replace(" before `let`)", ")")
-    let source = if entry_line(said) == SERVICES_LINE && d.wired { "$ENVIRONMENT_FILE: " } else { "" }
+    let source = if entry_line(said) == SERVICES_LINE && d.wired {
+        "$ENVIRONMENT_FILE: "
+    } else if entry_line(said) == VARIABLES_LINE && !d.variables.is_empty() {
+        "a variable can't be used any more: "
+    } else {
+        ""
+    }
     let out = "error: $source$message"
     if position(said) is .Some(at) {
         let lines = d.code.lines()

@@ -11,6 +11,9 @@ pub struct OutOfStock {
     pub wanted: u64,
 }
 
+@derive(Show)
+pub enum Refused { Closed, Blocked { reason: str } }
+
 /// Deliberately has no `Show`.
 pub struct Receipt {
     pub total: u64,
@@ -28,6 +31,12 @@ pub fn reserve(count: u64) -> u64 fails { OutOfStock } {
 pub fn order(count: u64) -> u64 fails { OutOfStock, std.NotFound } {
     if count == 0 { fail std.NotFound {} }
     reserve(count)?
+}
+
+/// Can fail in three ways, one of them an enum.
+pub fn checkout(count: u64) -> u64 fails { OutOfStock, Refused, std.NotFound } {
+    if count == 7 { fail Refused.Blocked { reason: "unpaid bill" } }
+    order(count)?
 }
 
 pub fn receipt() -> Receipt { Receipt { total: 250 } }
