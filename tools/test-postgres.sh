@@ -18,7 +18,8 @@ trap '"$bin/pg_ctl" -D "$work/data" -m immediate stop > /dev/null 2>&1 || true; 
 # Without this, a console that ends early would kill us before we clean up.
 trap 'exit 1' HUP INT TERM PIPE
 password=correct-horse-battery
-port=$((20000 + $$ % 20000))
+# Below 32768, where Linux takes ports for outgoing connections.
+port=$((20000 + $$ % 12000))
 printf %s "$password" > "$work/pw"
 "$bin/initdb" -D "$work/data" -U owner --pwfile="$work/pw" -A scram-sha-256 -E UTF8 --locale=C > "$work/initdb.log" 2>&1 || { cat "$work/initdb.log" >&2; exit 1; }
 "$bin/pg_ctl" -D "$work/data" -w -l "$work/server.log" -o "-p $port -k $work -c listen_addresses=localhost -c fsync=off" start > /dev/null || { cat "$work/server.log" >&2; exit 1; }

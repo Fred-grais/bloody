@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 host=
 trap '[ -z "$host" ] || kill "$host" 2>/dev/null || true; rm -rf "$work"' EXIT
-cp -r package.blood package.lock main.blood bridge examples "$work/"
+cp -r package.blood package.lock main.blood bridge console guard examples "$work/"
 cd "$work"
 
 blood build --dev bloody.examples.bridge.host.main -o ./host
