@@ -4,7 +4,7 @@
 
 <br>
 
-[![check](https://github.com/Fred-grais/bloody/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/Fred-grais/bloody/actions/workflows/check.yml) [![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-ed2344)](https://github.com/anomalyco/blood) [![Status: early](https://img.shields.io/badge/status-early-f0c27b)](docs/roadmap.md) [![License: MITNA-1.0](https://img.shields.io/badge/license-MITNA--1.0-a98a90)](#license)
+[![check](https://github.com/Fred-grais/bloody/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/Fred-grais/bloody/actions/workflows/check.yml) [![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-ed2344)](https://github.com/anomalyco/blood) [![Status: early](https://img.shields.io/badge/status-early-f0c27b)](docs/roadmap.md) [![License: MIT](https://img.shields.io/badge/license-MIT-a98a90)](#license)
 
 **[Install](#install)** · **[At the prompt](#at-the-prompt)** · **[Services](#services)** · **[Databases](#databases)** · **[Scripts](#scripts)** · **[Docs](#docs)**
 
@@ -168,7 +168,7 @@ sh tools/check.sh                    # all the tests
 
 ## License
 
-[MIT + NO ANTHROPIC (MITNA-1.0)](LICENSE), © 2026 Grais Frédéric: MIT-style terms for everyone except Anthropic, PBC and its affiliates. Using Claude or Claude Code on this project for your own purposes is allowed. Because it excludes a company, it isn't an open source license by the OSI's definition.
+[MIT](LICENSE), © 2026 Grais Frédéric.
 
 The pictures use [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), under the [SIL Open Font License](docs/assets/font/OFL.txt).
 
